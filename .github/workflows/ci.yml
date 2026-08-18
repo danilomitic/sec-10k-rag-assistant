@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Routing tests
+        run: python -m tests.test_retrieval_routing
+
+      # The filings are committed under data/raw/, so indexing needs no network
+      # access to SEC EDGAR and no API key - it re-chunks and re-embeds what is
+      # already in the repository.
+      - name: Build the index
+        run: python -m scripts.build_index
+
+      # Fails the build if retrieval quality drops below the level documented in
+      # the README. A change that silently degrades retrieval is the failure this
+      # project is most exposed to, so it is the one CI guards.
+      - name: Evaluate retrieval
+        run: python -m scripts.evaluate --min-evidence 90
