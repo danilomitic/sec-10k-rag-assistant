@@ -167,9 +167,16 @@ evaluation runs in seconds and costs nothing.
 | Metric | Semantic only | Hybrid | **Hybrid + reranker** | What it means |
 |---|---|---|---|---|
 | Company coverage | 100% | 100% | **100%** | Every company that discusses the topic contributed at least one chunk |
-| Evidence found | 59% | 97% | **97%** | The retrieved chunks actually contain the wording in question |
-| Section accuracy | 73% | 85% | **88%** | Share of chunks from the expected section |
-| First evidence at rank | — | 1.43 | **1.29** | Where the supporting excerpt lands among that company's excerpts |
+| Evidence found | 59% | 97% | **100%** | The retrieved chunks actually contain the wording in question |
+| Section accuracy | 73% | 85% | **89%** | Share of chunks from the expected section |
+| First evidence at rank | — | 1.43 | **1.38** | Where the supporting excerpt lands among that company's excerpts |
+
+**A caveat about that 100%: the evaluation is now saturated.** Twenty-nine
+expectations across twelve questions no longer discriminate between a good
+configuration and a slightly better one — the pool-size sweep below moves the
+score by one case in either direction, which is noise, not signal. Harder
+questions are needed before this number can be trusted to improve further, and
+that is a limitation of the measurement rather than a property of the system.
 
 The gap between the first two rows is the point of the whole project. Coverage
 proves *something* came back from each company; evidence proves the *right*
@@ -236,9 +243,66 @@ is read more carefully than excerpt 12. Measured that way the reranker moves
 the first supporting excerpt from rank 1.43 to 1.29 — more often the very
 first thing the model reads.
 
-It is kept, because that is a real gain for one second of latency, but it is
-not the dramatic improvement the technique is usually sold as. Set
-`USE_RERANKER=false` to compare.
+### The setting that actually mattered was the pool size
+
+The reranker's shortlist size was set to 20 without thinking about it. Since
+the cross-encoder scores every pair, that number *is* the price of a query, and
+sweeping it changed the picture:
+
+| Shortlist | Evidence | Section | First evidence at rank | Reranking, four-company query |
+|---|---|---|---|---|
+| 6 | 97% | 87% | 1.25 | ~1.5 s |
+| **8** | **100%** | **89%** | **1.38** | **~2.0 s** |
+| 10 | 100% | 89% | 1.41 | ~2.4 s |
+| 12 | 97% | 88% | 1.32 | ~3.5 s |
+| 16 | 97% | 88% | 1.29 | ~4.6 s |
+| 20 | 97% | 88% | 1.29 | ~6.5 s |
+
+Quality is flat across that whole range — the differences are one case out of
+twenty-nine, which is noise on a suite this size. Latency is not flat: it more
+than triples. So 8 is the default, chosen because **nothing above it scored
+better enough to pay for**, and a four-company question got three seconds
+faster.
+
+The reranker is kept for the same kind of reason: a real if modest gain for
+about two seconds. `USE_RERANKER=false` and `RERANK_POOL` make both decisions
+reproducible rather than assertions.
+
+## What a query costs
+
+Measured on this machine, in milliseconds, with `python -m scripts.benchmark`:
+
+| Route | Semantic | Keyword | Rerank | Retrieval total |
+|---|---|---|---|---|
+| Single company | 38 | 1 | 537 | ~580 |
+| Two companies | 74 | 2 | 955 | ~1,030 |
+| All four | 143 | 6 | 1,960 | ~2,110 |
+| XBRL financials | — | — | — | ~1 |
+
+Two things worth reading off that table. **Reranking is 90% of retrieval** — the
+vector search that gets all the attention costs 143ms for a four-company query,
+the cross-encoder costs 1,960ms. And **the structured path is effectively free**,
+because it is a dictionary lookup rather than a search.
+
+All of it is dwarfed by generation: `llama3.1:8b` on CPU takes 30-90 seconds,
+which is why streaming matters more than any retrieval optimisation here. On a
+hosted model, retrieval becomes the part worth tuning again.
+
+## Watching it in production
+
+A demo cannot tell you what people ask, which route those questions take, or how
+often the answer failed its citation check. Every query therefore appends one
+JSON line to `data/logs/queries.jsonl` — routing decision, per-stage timings,
+prompt size, citation result, and any error — and the **Metrics page** in the app
+reads it back: median and p95 latency per stage, strategy distribution, prompt
+size over time, and the queries themselves.
+
+JSONL because it needs no service, survives restarts, and can be read with any
+tool. Logging is wrapped so that a failure to write can never take down an
+answer: observability must not break the thing it observes.
+
+p95 rather than mean, throughout, because a single cold model load skews an
+average badly and hides the case a user actually experiences.
 
 ## Numbers are computed, not generated
 
@@ -336,10 +400,16 @@ ollama pull llama3.1:8b
 python -m scripts.ask "What risks does NVIDIA cite about export controls to China?"
 ```
 
-Or start the web interface:
+Or start the web interface, which also carries the Metrics page:
 
 ```bash
 streamlit run app.py
+```
+
+To see where the time goes on your own machine:
+
+```bash
+python -m scripts.benchmark
 ```
 
 ### Choosing a model
@@ -373,15 +443,19 @@ src/
   conversation.py  rewriting follow-up questions into standalone ones
   citations.py     checking the [n] markers an answer claims
   llm.py           provider-agnostic LLM wrapper, blocking and streaming
+  telemetry.py     per-query logging and the summaries the Metrics page shows
   rag.py           pipeline and grounding prompt
 scripts/
   build_index.py   one-off: download -> fetch financials -> chunk -> embed
   ask.py           terminal Q&A, useful for testing without the UI
   evaluate.py      retrieval quality against facts verified in the filings
+  benchmark.py     per-stage latency, the numbers in the table above
 tests/
   test_retrieval_routing.py
   test_citations.py
 app.py             Streamlit chat UI
+pages/
+  1_Metrics.py     operational view of the query log
 ```
 
 ---
@@ -404,12 +478,14 @@ trusted:
 - **Intel has no Item 1.** Intel's filing points at page numbers instead of
   containing a Business section, and indexing that index would be worse than
   omitting it. Questions about Intel's business fall back to Item 1A and Item 7.
-- **Retrieval still misses things — 3% of the time, measured.** One evaluation
-  case fails: NVIDIA on cybersecurity, and even that is partly the metric's
-  strictness rather than a real miss (see above). Treat any
-  claim that a company *does not* mention something with suspicion: the model
-  sees four excerpts, not the document, so that is a claim the system is not
-  structurally able to make.
+- **The evaluation passes completely, which is now a problem with the
+  evaluation.** Twenty-nine of twenty-nine expectations are met, so the suite
+  can no longer tell a good configuration from a better one — every
+  configuration in the pool-size sweep scores within one case of every other.
+  Harder questions are the next thing it needs.
+- **Retrieval can still miss.** Treat any claim that a company *does not*
+  mention something with suspicion: the model sees a handful of excerpts, not
+  the document, so that is a claim the system is not structurally able to make.
 - **One filing per company** — the most recent. The XBRL data covers three
   years of figures, but the narrative sections are current-year only, so
   "how did NVIDIA's stated risks change since 2023" cannot be answered.
