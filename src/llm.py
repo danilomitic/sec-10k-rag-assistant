@@ -8,6 +8,8 @@ at a hosted model by changing one line in `.env`.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 from . import config
 
 
@@ -98,10 +100,98 @@ def _complete_openai(prompt: str, system: str) -> str:
     return completion.choices[0].message.content.strip()
 
 
+def _stream_ollama(prompt: str, system: str) -> Iterator[str]:
+    import json
+
+    import requests
+
+    try:
+        response = requests.post(
+            f"{config.OLLAMA_HOST}/api/chat",
+            json={
+                "model": config.OLLAMA_MODEL,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": prompt},
+                ],
+                "stream": True,
+                "options": {
+                    "temperature": config.LLM_TEMPERATURE,
+                    "num_predict": config.LLM_MAX_TOKENS,
+                    "num_ctx": config.OLLAMA_CONTEXT_TOKENS,
+                },
+            },
+            stream=True,
+            timeout=300,
+        )
+    except requests.exceptions.ConnectionError as exc:
+        raise LLMError(
+            f"Could not reach Ollama at {config.OLLAMA_HOST}. Is it running?"
+        ) from exc
+
+    response.raise_for_status()
+
+    for line in response.iter_lines():
+        if not line:
+            continue
+        chunk = json.loads(line)
+        piece = chunk.get("message", {}).get("content", "")
+        if piece:
+            yield piece
+        if chunk.get("done"):
+            break
+
+
+def _stream_claude(prompt: str, system: str) -> Iterator[str]:
+    if not config.ANTHROPIC_API_KEY:
+        raise LLMError("ANTHROPIC_API_KEY is not set in .env.")
+
+    import anthropic
+
+    client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY)
+    with client.messages.stream(
+        model=config.CLAUDE_MODEL,
+        max_tokens=config.LLM_MAX_TOKENS,
+        temperature=config.LLM_TEMPERATURE,
+        system=system,
+        messages=[{"role": "user", "content": prompt}],
+    ) as stream:
+        yield from stream.text_stream
+
+
+def _stream_openai(prompt: str, system: str) -> Iterator[str]:
+    if not config.OPENAI_API_KEY:
+        raise LLMError("OPENAI_API_KEY is not set in .env.")
+
+    from openai import OpenAI
+
+    client = OpenAI(api_key=config.OPENAI_API_KEY)
+    stream = client.chat.completions.create(
+        model=config.OPENAI_MODEL,
+        max_tokens=config.LLM_MAX_TOKENS,
+        temperature=config.LLM_TEMPERATURE,
+        messages=[
+            {"role": "system", "content": system},
+            {"role": "user", "content": prompt},
+        ],
+        stream=True,
+    )
+    for chunk in stream:
+        piece = chunk.choices[0].delta.content
+        if piece:
+            yield piece
+
+
 PROVIDERS = {
     "ollama": _complete_ollama,
     "claude": _complete_claude,
     "openai": _complete_openai,
+}
+
+STREAMERS = {
+    "ollama": _stream_ollama,
+    "claude": _stream_claude,
+    "openai": _stream_openai,
 }
 
 
@@ -115,6 +205,23 @@ def complete(prompt: str, system: str = "", provider: str | None = None) -> str:
         )
 
     return PROVIDERS[name](prompt, system)
+
+
+def stream(prompt: str, system: str = "", provider: str | None = None) -> Iterator[str]:
+    """Yield the answer in pieces as the model produces it.
+
+    An 8B model on CPU takes 30-90 seconds for a full answer. Streaming does
+    not make it faster, but watching the text appear is the difference between
+    a system that looks slow and one that looks broken.
+    """
+    name = (provider or config.LLM_PROVIDER).lower()
+
+    if name not in STREAMERS:
+        raise LLMError(
+            f"Unknown LLM_PROVIDER '{name}'. Choose one of: {', '.join(STREAMERS)}"
+        )
+
+    return STREAMERS[name](prompt, system)
 
 
 def describe(provider: str | None = None) -> str:

@@ -1,0 +1,10 @@
+[server]
+# Streamlit's source watcher walks every imported module looking for files to
+# reload on. Walking `transformers` makes it import optional submodules that
+# are not installed, and each attempt prints a full traceback - hundreds of
+# them, none of which mean anything is wrong. Turning the watcher off keeps
+# the console readable; restart the app after editing the code.
+fileWatcherType = "none"
+
+[browser]
+gatherUsageStats = false

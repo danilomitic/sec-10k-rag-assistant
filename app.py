@@ -5,19 +5,25 @@ Run with:  streamlit run app.py
 
 from __future__ import annotations
 
+import pandas as pd
 import streamlit as st
 
-from src import config, llm, rag, vectorstore
+from src import config, financials, llm, rag, retrieval, vectorstore
 
 st.set_page_config(page_title="10-K RAG Assistant", page_icon="📊", layout="wide")
 
 EXAMPLE_QUESTIONS = [
     "What risks does NVIDIA cite regarding export controls to China?",
     "Compare how AMD and Intel describe competition in their risk factors.",
-    "How does Qualcomm describe its licensing business?",
-    "Which of these companies flags dependence on a small number of customers?",
-    "How do NVIDIA and AMD each describe their reliance on third-party foundries?",
+    "Compare revenue and profitability across all four companies.",
 ]
+
+MATCH_LABELS = {
+    "semantic": "meaning match",
+    "keyword": "keyword match",
+    "both": "meaning + keyword",
+    "structured data": "SEC XBRL data",
+}
 
 
 @st.cache_resource(show_spinner=False)
@@ -27,49 +33,85 @@ def warm_up() -> dict[str, int]:
     return vectorstore.collection_stats()
 
 
+def render_financial_view(chunks: list) -> None:
+    """Table and chart for a question answered from XBRL data.
+
+    The model narrates; this is where the actual comparison happens. Numbers
+    and ordering are computed, never generated.
+    """
+    tickers = [c.ticker for c in chunks if c.ticker != "ALL"]
+    if not tickers:
+        return
+
+    metric = st.selectbox(
+        "Metric",
+        options=["Revenue", "Gross profit", "Operating income", "Net income", "R&D expense"],
+        key=f"metric_{len(st.session_state.get('history', []))}",
+    )
+
+    table = financials.comparison_table(tickers, metric=metric)
+    if not table:
+        return
+
+    frame = pd.DataFrame(table).T.sort_index()
+
+    st.caption(f"{metric}, in millions of USD, as tagged in each filing's XBRL data")
+    st.dataframe(frame.style.format("{:,.0f}"), use_container_width=True)
+    st.bar_chart(frame)
+    st.caption(
+        "Fiscal years are each company's own and do not line up: NVIDIA's FY2026 "
+        "ended January 2026, Qualcomm's FY2025 in September 2025."
+    )
+
+
 def render_sources(answer: rag.Answer) -> None:
-    st.subheader("Sources")
-    st.caption(
-        "Every excerpt the model was given, in the order it was cited as [1], [2], ..."
-    )
+    with st.expander(f"Sources ({len(answer.sources)})", expanded=False):
+        st.caption("Every excerpt the model was given, in the order it was cited.")
 
-    labels = {
-        "semantic": "meaning match",
-        "keyword": "keyword match",
-        "both": "meaning + keyword",
-    }
+        for index, source in enumerate(answer.sources, start=1):
+            found_by = MATCH_LABELS.get(source.match, source.match)
+            header = f"**[{index}] {source.company} — {source.section}** · {found_by}"
+            if source.rerank_score is not None:
+                header += f" · rerank {source.rerank_score}"
+            elif source.score:
+                header += f" · similarity {source.score}"
 
-    for index, source in enumerate(answer.sources, start=1):
-        found_by = labels.get(source.match, source.match)
-        header = (
-            f"[{index}] {source.company} - {source.section} "
-            f"(FY{source.fiscal_year}) - {found_by}"
-        )
-        if source.score:
-            header += f", similarity {source.score}"
-        with st.expander(header):
-            st.write(source.text)
-            if source.source_url:
-                st.markdown(f"[View the filing on SEC EDGAR]({source.source_url})")
+            st.markdown(header)
+            st.text(source.text[:1200] + ("..." if len(source.text) > 1200 else ""))
+            st.divider()
 
 
-def main() -> None:
-    st.title("📊 10-K Research Assistant")
-    st.caption(
-        "Ask questions across the annual reports of NVIDIA, AMD, Intel and Qualcomm. "
-        "Answers are grounded in the filings and cite their sources."
-    )
+def render_answer(answer: rag.Answer) -> None:
+    """Metadata shown under a completed answer."""
+    bits = [f"`{answer.strategy}`", f"`{answer.provider}`"]
+    if answer.search_question and answer.search_question != answer.question:
+        bits.append(f"searched as: *{answer.search_question}*")
+    st.caption(" · ".join(bits))
 
+    report = answer.citation_report
+    if report:
+        if report.has_problems:
+            st.warning(f"Citation check: {report.summary()}")
+        else:
+            st.caption(
+                f"Citation check: {report.summary()} "
+                f"{report.coverage:.0%} of sentences carry a citation."
+            )
+
+    if answer.sources:
+        render_sources(answer)
+
+
+def sidebar() -> str:
     with st.sidebar:
         st.header("Settings")
 
+        options = ["ollama", "claude", "openai"]
         provider = st.selectbox(
             "LLM provider",
-            options=["ollama", "claude", "openai"],
-            index=["ollama", "claude", "openai"].index(config.LLM_PROVIDER)
-            if config.LLM_PROVIDER in ("ollama", "claude", "openai")
-            else 0,
-            help="Retrieval always runs locally; only the final answer uses this model.",
+            options=options,
+            index=options.index(config.LLM_PROVIDER) if config.LLM_PROVIDER in options else 0,
+            help="Retrieval always runs locally; only the wording uses this model.",
         )
         st.caption(f"Model: {llm.describe(provider)}")
 
@@ -79,49 +121,108 @@ def main() -> None:
         stats = warm_up()
         if stats:
             for company, count in sorted(stats.items()):
-                st.write(f"**{company}** - {count:,} chunks")
+                st.write(f"**{company}** — {count:,} chunks")
         else:
             st.warning("The index is empty. Run `python -m scripts.build_index` first.")
 
+        if financials.load():
+            st.caption("XBRL financials loaded for numeric questions.")
+
         st.divider()
+        if st.button("Clear conversation", use_container_width=True):
+            st.session_state.history = []
+            st.rerun()
+
         st.caption(
-            "These are narrative sections (Business, Risk Factors, MD&A). "
-            "Exact financial figures live in tables that are not indexed - "
-            "ask about strategy, risks and competition instead."
+            "Narrative questions (risks, strategy, competition) are answered from "
+            "the filing text. Numeric ones are answered from SEC XBRL data, where "
+            "the figures are exact and the arithmetic is done in code."
         )
 
-    st.write("**Try one of these:**")
-    columns = st.columns(len(EXAMPLE_QUESTIONS[:3]))
-    for column, example in zip(columns, EXAMPLE_QUESTIONS[:3]):
-        if column.button(example, use_container_width=True):
-            st.session_state.question = example
+    return provider
 
-    question = st.text_input(
-        "Your question",
-        key="question",
-        placeholder="e.g. How do AMD and Intel differ on supply chain risk?",
-    )
 
-    if not question:
-        return
+def handle(question: str, provider: str) -> None:
+    """Run one turn: retrieve, stream the answer, then store it."""
+    st.session_state.history.append({"question": question, "answer": ""})
 
-    with st.spinner(f"Searching filings and asking {llm.describe(provider)}..."):
+    with st.chat_message("user"):
+        st.write(question)
+
+    with st.chat_message("assistant"):
+        with st.spinner("Searching the filings..."):
+            try:
+                prepared = rag.plan(
+                    question,
+                    history=st.session_state.history[:-1],
+                    provider=provider,
+                )
+            except Exception as exc:
+                st.error(f"Retrieval failed: {exc}")
+                return
+
+        if not prepared.chunks:
+            st.error(rag.EMPTY_INDEX_MESSAGE)
+            return
+
+        if prepared.was_rewritten:
+            st.caption(f"Follow-up understood as: *{prepared.search_question}*")
+
+        if prepared.chunks[0].match == "structured data":
+            render_financial_view(prepared.chunks)
+
         try:
-            answer = rag.ask(question, provider=provider)
+            text = st.write_stream(rag.stream(prepared, provider=provider))
         except llm.LLMError as exc:
             st.error(str(exc))
             return
 
-    st.subheader("Answer")
-    st.write(answer.answer)
+        answer = rag.finalize(prepared, text, provider=provider)
+        st.session_state.history[-1]["answer"] = text
+        render_answer(answer)
+        st.session_state.answers[len(st.session_state.history) - 1] = answer
 
-    meta = f"Retrieval strategy: `{answer.strategy}`  |  Model: `{answer.provider}`"
-    if answer.companies_cited:
-        meta += f"  |  Companies in context: {', '.join(answer.companies_cited)}"
-    st.caption(meta)
 
-    if answer.sources:
-        render_sources(answer)
+def replay_history() -> None:
+    """Redraw previous turns after a rerun."""
+    for index, turn in enumerate(st.session_state.history):
+        with st.chat_message("user"):
+            st.write(turn["question"])
+        with st.chat_message("assistant"):
+            st.write(turn["answer"])
+            answer = st.session_state.answers.get(index)
+            if answer:
+                render_answer(answer)
+
+
+def main() -> None:
+    st.session_state.setdefault("history", [])
+    st.session_state.setdefault("answers", {})
+
+    st.title("📊 10-K Research Assistant")
+    st.caption(
+        "Ask about the annual reports of NVIDIA, AMD, Intel and Qualcomm. "
+        "Answers cite the filing and section they came from, and follow-up "
+        "questions understand what came before."
+    )
+
+    provider = sidebar()
+
+    if not st.session_state.history:
+        st.write("**Try one of these:**")
+        for column, example in zip(st.columns(3), EXAMPLE_QUESTIONS):
+            if column.button(example, use_container_width=True):
+                st.session_state.pending = example
+                st.rerun()
+
+    replay_history()
+
+    pending = st.session_state.pop("pending", None)
+    typed = st.chat_input("Ask a question, or follow up on the answer above")
+
+    question = pending or typed
+    if question:
+        handle(question, provider)
 
 
 if __name__ == "__main__":
