@@ -6,6 +6,15 @@ A retrieval-augmented generation (RAG) system that answers plain-English questio
 about the annual reports of four US semiconductor companies — **NVIDIA, AMD, Intel
 and Qualcomm** — and cites the filing and section every claim came from.
 
+- **Narrative questions** — risks, strategy, competition — are answered from the
+  filing text, with every claim cited back to a company and a section.
+- **Numeric questions** are answered from SEC's structured XBRL data instead,
+  where the figures are exact and every comparison is computed in code.
+- **Follow-up questions** work: "and what about AMD?" is rewritten into a
+  standalone question before retrieval runs.
+- **Citations are checked** after generation, so a fabricated `[7]` is caught
+  rather than trusted.
+
 It handles both single-company questions and cross-company comparisons:
 
 > **"Compare how AMD and Intel describe competition in their risk factors."**
@@ -53,7 +62,12 @@ flowchart TD
     E --> F[(ChromaDB<br/>747 chunks)]
     D --> K[keyword.py<br/>BM25 index]
 
-    Q[User question] --> R[retrieval.py<br/>route the query]
+    X[SEC XBRL] -->|edgartools| FIN[financials.py<br/>figures, margins, rankings]
+
+    Q[User question] --> CV[conversation.py<br/>rewrite follow-ups]
+    CV --> R[retrieval.py<br/>route the query]
+
+    R -->|asks for figures| FIN
     R -->|names 1 company| S1[filtered search]
     R -->|names 2+ / comparative| S2[one search per company]
     R -->|no company named| S3[global search]
@@ -64,13 +78,15 @@ flowchart TD
     H --> K
     F --> RRF[Reciprocal Rank Fusion]
     K --> RRF
+    RRF --> RR[rerank.py<br/>cross-encoder]
 
-    RRF --> P[rag.py<br/>numbered excerpts + grounding prompt]
-    P --> L[llm.py<br/>Ollama / Claude / OpenAI]
-    L --> ANS[Answer with inline citations]
-    RRF -.-> SRC[Source excerpts shown in UI]
-    ANS --> UI[app.py — Streamlit]
-    SRC --> UI
+    RR --> P[rag.py<br/>numbered excerpts + grounding prompt]
+    FIN --> P
+    P --> L[llm.py<br/>Ollama / Claude / OpenAI<br/>streamed]
+    L --> CH[citations.py<br/>check every marker]
+    CH --> UI[app.py — Streamlit chat]
+    RR -.-> UI
+    FIN -.->|table + chart| UI
 ```
 
 Retrieval runs entirely locally and free. The language model is only used to word
@@ -148,11 +164,12 @@ discusses what, and only then were the questions written. Recording whatever the
 system returns as "correct" would measure nothing. No LLM is involved, so the
 evaluation runs in seconds and costs nothing.
 
-| Metric | Semantic only | **Hybrid** | What it means |
-|---|---|---|---|
-| Company coverage | 100% | **100%** | Every company that discusses the topic contributed at least one chunk |
-| Evidence found | 59% | **97%** | The retrieved chunks actually contain the wording in question |
-| Section accuracy | 73% | **85%** | Share of chunks from the expected section |
+| Metric | Semantic only | Hybrid | **Hybrid + reranker** | What it means |
+|---|---|---|---|---|
+| Company coverage | 100% | 100% | **100%** | Every company that discusses the topic contributed at least one chunk |
+| Evidence found | 59% | 97% | **97%** | The retrieved chunks actually contain the wording in question |
+| Section accuracy | 73% | 85% | **88%** | Share of chunks from the expected section |
+| First evidence at rank | — | 1.43 | **1.29** | Where the supporting excerpt lands among that company's excerpts |
 
 The gap between the first two rows is the point of the whole project. Coverage
 proves *something* came back from each company; evidence proves the *right*
@@ -204,6 +221,62 @@ noticing why is the useful part:
 
 1,500 is the largest size that scores well and still leaves comfortable
 headroom, so that is the default.
+
+### What the reranker was worth, honestly
+
+A cross-encoder reads question and excerpt *together* rather than embedding
+each separately, and reordering the shortlist with one is the standard step
+after hybrid retrieval. Adding it moved section accuracy from 85% to 88% and
+nothing else — evidence stayed at 97%.
+
+That is a small result, and the interesting part is why. "Is the supporting
+text present at all" had already saturated, so it could not show what
+reranking does. The metric that could is *where* the support lands: excerpt 1
+is read more carefully than excerpt 12. Measured that way the reranker moves
+the first supporting excerpt from rank 1.43 to 1.29 — more often the very
+first thing the model reads.
+
+It is kept, because that is a real gain for one second of latency, but it is
+not the dramatic improvement the technique is usually sold as. Set
+`USE_RERANKER=false` to compare.
+
+## Numbers are computed, not generated
+
+Figures do appear in the narrative text, and reading them out of it mostly
+works. It is also unnecessary: the SEC publishes every filing twice, once as
+the document and once as tagged XBRL data. Numeric questions are routed there
+instead, so the exact figure is looked up rather than extracted from a
+sentence — or worse, from a table flattened into `(0.5) (18,756) (35.3)`.
+
+Getting the figures right turned out to be the easy half. Handed NVIDIA's
+$215,938M and Intel's $52,853M side by side, `llama3.1:8b` wrote that Intel's
+was the larger, and computed a difference of $7,569M where the answer is
+$8,569M. Small models are unreliable at arithmetic, including the arithmetic
+of deciding which of two numbers is bigger.
+
+So none is left to the model. Margins, growth rates and the full cross-company
+ranking are calculated in `financials.py` and handed over already sorted, and
+the prompt forbids the model from computing anything at all: it states figures
+and repeats an ordering that was decided in code. The UI renders the same data
+as a table and chart, where the comparison is visual and cannot be
+paraphrased wrong.
+
+The routing is deliberately conservative — a question that names a section or
+mentions risk stays on the text path, because "what risks does NVIDIA cite
+about revenue concentration" contains the word revenue but wants the risk
+factors. Those cases are covered by tests.
+
+## Citations are checked, not trusted
+
+The prompt asks for a citation on every claim. Nothing makes that happen, so
+after generation every `[n]` is parsed and compared against the excerpts that
+were actually supplied. A citation pointing at a source that does not exist,
+or an answer that cites nothing at all, is flagged in the interface rather
+than left to look authoritative.
+
+This is deterministic and free — no judge model — and it catches the cheapest
+form of fabrication. It does not check that a cited excerpt genuinely supports
+the claim; that needs a second model and is listed below as future work.
 
 ## What the filings themselves taught me
 
@@ -293,15 +366,22 @@ src/
   ingest.py        SEC EDGAR download, section extraction, quality checks
   chunking.py      recursive splitting with overlap, carries citation metadata
   vectorstore.py   embeddings and ChromaDB
+  keyword.py       BM25 index for the keyword half of retrieval
+  rerank.py        cross-encoder reordering of the shortlist
   retrieval.py     query routing - the core logic
-  llm.py           provider-agnostic LLM wrapper
+  financials.py    XBRL figures, margins and rankings, computed here
+  conversation.py  rewriting follow-up questions into standalone ones
+  citations.py     checking the [n] markers an answer claims
+  llm.py           provider-agnostic LLM wrapper, blocking and streaming
   rag.py           pipeline and grounding prompt
 scripts/
-  build_index.py   one-off: download -> chunk -> embed
+  build_index.py   one-off: download -> fetch financials -> chunk -> embed
   ask.py           terminal Q&A, useful for testing without the UI
+  evaluate.py      retrieval quality against facts verified in the filings
 tests/
   test_retrieval_routing.py
-app.py             Streamlit UI
+  test_citations.py
+app.py             Streamlit chat UI
 ```
 
 ---
@@ -311,15 +391,16 @@ app.py             Streamlit UI
 Stated plainly, because a system whose failure modes are undocumented cannot be
 trusted:
 
-- **Numbers come from prose, and that is fragile.** Headline figures usually do
-  work, because MD&A states them in sentences: asked for NVIDIA's revenue the
-  system answers $215,938M for FY2026 and 65% growth, which matches the
-  official XBRL data exactly. But the figures are being *read out of text*, and
-  some retrieved chunks are flattened tables — `(0.5) (18,756) (35.3) $ 1,689` —
-  where a model has every opportunity to pair the wrong number with the wrong
-  label. Treat any figure as needing a check against the cited excerpt. Reading
-  the numbers from SEC's structured XBRL data instead would make them exact by
-  construction; see below.
+- **Fiscal years do not line up.** NVIDIA's FY2026 ended January 2026,
+  Qualcomm's FY2025 in September 2025. Comparisons of "the latest year" span
+  different months. Period end dates are always shown, but the caveat is real
+  and no amount of interface can remove it.
+- **Only five income-statement metrics.** Revenue, gross profit, operating
+  income, net income and R&D. Balance sheet and cash flow are not loaded, so
+  questions about debt, cash or capex fall back to the narrative text.
+- **The model may not do arithmetic**, by instruction, because it is bad at it.
+  Anything not precomputed — a three-way ratio, a figure per employee — will be
+  refused rather than calculated.
 - **Intel has no Item 1.** Intel's filing points at page numbers instead of
   containing a Business section, and indexing that index would be worse than
   omitting it. Questions about Intel's business fall back to Item 1A and Item 7.
@@ -329,28 +410,28 @@ trusted:
   claim that a company *does not* mention something with suspicion: the model
   sees four excerpts, not the document, so that is a claim the system is not
   structurally able to make.
-- **One filing per company** — the most recent. No year-over-year questions.
+- **One filing per company** — the most recent. The XBRL data covers three
+  years of figures, but the narrative sections are current-year only, so
+  "how did NVIDIA's stated risks change since 2023" cannot be answered.
+- **Follow-up rewriting costs a model call.** It only runs when a question
+  looks context-dependent, but when it does, that is an extra few seconds on
+  Ollama before retrieval even starts.
 - **English only.** The filings are in English, and questions in other languages
   retrieve poorly.
-- **Local model quality.** `llama3.1:8b` occasionally over-summarises. The same
-  retrieval with Claude produces visibly better comparisons.
+- **Local model quality.** `llama3.1:8b` over-summarises and, as above, cannot
+  be trusted with arithmetic. The same retrieval with Claude produces visibly
+  better comparisons.
 
 ## What I would build next
 
 1. **Answer-level evaluation.** The current suite measures retrieval, which is
-   where most failures live — but not whether the model's wording is faithful to
-   the excerpts it was given. Checking that every claim traces to a cited
-   excerpt would catch the remaining class of error.
-2. **A reranker.** A cross-encoder scoring the top ~30 fused candidates before
-   the final cut is the standard next step after hybrid search, and the two
-   remaining evaluation failures look like the kind it fixes.
-3. **Read the numbers from XBRL instead of from prose.** The SEC publishes every
-   filing twice: as the narrative document this project indexes, and as tagged
-   structured data. A router sending "what was the revenue" to the structured
-   source and "what are the risks" to the text would make financial figures
-   exact by construction rather than dependent on a model reading a flattened
-   table correctly.
-4. **Multiple years per company**, enabling "how did NVIDIA's stated risks change
-   after 2023?"
-5. **Docker + a deployed demo**, so the project can be tried from a link rather
+   where most failures live, and citation checking catches fabricated markers —
+   but nothing verifies that a cited excerpt actually supports the claim it is
+   attached to. That needs a judge model scoring faithfulness, and it is the
+   last significant gap in the measurement.
+2. **Several years of filings per company**, so the narrative side can answer
+   what changed rather than only what is true now.
+3. **Balance sheet and cash flow** alongside the income statement, which would
+   let the structured path answer questions about debt, cash and capex.
+4. **Docker + a deployed demo**, so the project can be tried from a link rather
    than cloned.
