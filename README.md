@@ -311,12 +311,15 @@ app.py             Streamlit UI
 Stated plainly, because a system whose failure modes are undocumented cannot be
 trusted:
 
-- **Numbers are unreliable, by design.** Only narrative sections (Item 1, 1A, 7)
-  are indexed. Exact figures live in financial statement tables that chunking
-  would mangle, so the prompt instructs the model to refuse rather than infer
-  them. Asked for Intel's exact FY2025 revenue, it answers *"not available here"* —
-  the correct behaviour, but it means this is a tool for questions about strategy,
-  risk and competition, not a financial data source.
+- **Numbers come from prose, and that is fragile.** Headline figures usually do
+  work, because MD&A states them in sentences: asked for NVIDIA's revenue the
+  system answers $215,938M for FY2026 and 65% growth, which matches the
+  official XBRL data exactly. But the figures are being *read out of text*, and
+  some retrieved chunks are flattened tables — `(0.5) (18,756) (35.3) $ 1,689` —
+  where a model has every opportunity to pair the wrong number with the wrong
+  label. Treat any figure as needing a check against the cited excerpt. Reading
+  the numbers from SEC's structured XBRL data instead would make them exact by
+  construction; see below.
 - **Intel has no Item 1.** Intel's filing points at page numbers instead of
   containing a Business section, and indexing that index would be worse than
   omitting it. Questions about Intel's business fall back to Item 1A and Item 7.
@@ -341,8 +344,12 @@ trusted:
 2. **A reranker.** A cross-encoder scoring the top ~30 fused candidates before
    the final cut is the standard next step after hybrid search, and the two
    remaining evaluation failures look like the kind it fixes.
-3. **Table extraction.** Parse the financial statements into structured data so
-   numerical questions become answerable instead of refused.
+3. **Read the numbers from XBRL instead of from prose.** The SEC publishes every
+   filing twice: as the narrative document this project indexes, and as tagged
+   structured data. A router sending "what was the revenue" to the structured
+   source and "what are the risks" to the text would make financial figures
+   exact by construction rather than dependent on a model reading a flattened
+   table correctly.
 4. **Multiple years per company**, enabling "how did NVIDIA's stated risks change
    after 2023?"
 5. **Docker + a deployed demo**, so the project can be tried from a link rather
