@@ -21,6 +21,9 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Citation tests
+        run: python -m tests.test_citations
+
       - name: Routing tests
         run: python -m tests.test_retrieval_routing
 

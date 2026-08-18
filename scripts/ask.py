@@ -35,6 +35,11 @@ def main() -> int:
     print(answer.answer)
     print("=" * 70)
 
+    if answer.citation_report:
+        report = answer.citation_report
+        flag = "WARNING: " if report.has_problems else ""
+        print(f"\n{flag}{report.summary()}  ({report.coverage:.0%} of sentences cited)")
+
     if answer.sources:
         print("\nSOURCES")
         for index, source in enumerate(answer.sources, start=1):
