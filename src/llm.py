@@ -1,0 +1,127 @@
+"""Step 5 - a thin, provider-agnostic wrapper around the language model.
+
+Only the final wording of the answer needs an LLM; retrieval is entirely local.
+That makes the provider a swappable detail rather than a dependency baked
+through the codebase, so the project runs for free on Ollama and can be pointed
+at a hosted model by changing one line in `.env`.
+"""
+
+from __future__ import annotations
+
+from . import config
+
+
+class LLMError(RuntimeError):
+    """Raised with an actionable message when a provider is unusable."""
+
+
+def _complete_ollama(prompt: str, system: str) -> str:
+    import requests
+
+    try:
+        response = requests.post(
+            f"{config.OLLAMA_HOST}/api/chat",
+            json={
+                "model": config.OLLAMA_MODEL,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": prompt},
+                ],
+                "stream": False,
+                "options": {
+                    "temperature": config.LLM_TEMPERATURE,
+                    "num_predict": config.LLM_MAX_TOKENS,
+                    # Ollama defaults to a 4096-token context. A four-company
+                    # comparison sends more than that, and the overflow is
+                    # dropped silently - the answer still reads fluently, it
+                    # just stops being based on all the retrieved evidence.
+                    "num_ctx": config.OLLAMA_CONTEXT_TOKENS,
+                },
+            },
+            timeout=300,  # an 8B model on CPU is not fast
+        )
+    except requests.exceptions.ConnectionError as exc:
+        raise LLMError(
+            f"Could not reach Ollama at {config.OLLAMA_HOST}. Is it running? "
+            "Start it, then check the model is installed: "
+            f"`ollama pull {config.OLLAMA_MODEL}`"
+        ) from exc
+
+    if response.status_code == 404:
+        raise LLMError(
+            f"Ollama does not have the model '{config.OLLAMA_MODEL}'. "
+            f"Install it with: ollama pull {config.OLLAMA_MODEL}"
+        )
+    response.raise_for_status()
+    return response.json()["message"]["content"].strip()
+
+
+def _complete_claude(prompt: str, system: str) -> str:
+    if not config.ANTHROPIC_API_KEY:
+        raise LLMError("ANTHROPIC_API_KEY is not set in .env.")
+
+    try:
+        import anthropic
+    except ImportError as exc:
+        raise LLMError("The `anthropic` package is not installed.") from exc
+
+    client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY)
+    message = client.messages.create(
+        model=config.CLAUDE_MODEL,
+        max_tokens=config.LLM_MAX_TOKENS,
+        temperature=config.LLM_TEMPERATURE,
+        system=system,
+        messages=[{"role": "user", "content": prompt}],
+    )
+    return message.content[0].text.strip()
+
+
+def _complete_openai(prompt: str, system: str) -> str:
+    if not config.OPENAI_API_KEY:
+        raise LLMError("OPENAI_API_KEY is not set in .env.")
+
+    try:
+        from openai import OpenAI
+    except ImportError as exc:
+        raise LLMError("The `openai` package is not installed.") from exc
+
+    client = OpenAI(api_key=config.OPENAI_API_KEY)
+    completion = client.chat.completions.create(
+        model=config.OPENAI_MODEL,
+        max_tokens=config.LLM_MAX_TOKENS,
+        temperature=config.LLM_TEMPERATURE,
+        messages=[
+            {"role": "system", "content": system},
+            {"role": "user", "content": prompt},
+        ],
+    )
+    return completion.choices[0].message.content.strip()
+
+
+PROVIDERS = {
+    "ollama": _complete_ollama,
+    "claude": _complete_claude,
+    "openai": _complete_openai,
+}
+
+
+def complete(prompt: str, system: str = "", provider: str | None = None) -> str:
+    """Send `prompt` to the configured provider and return the answer text."""
+    name = (provider or config.LLM_PROVIDER).lower()
+
+    if name not in PROVIDERS:
+        raise LLMError(
+            f"Unknown LLM_PROVIDER '{name}'. Choose one of: {', '.join(PROVIDERS)}"
+        )
+
+    return PROVIDERS[name](prompt, system)
+
+
+def describe(provider: str | None = None) -> str:
+    """Human-readable name of the active model, for logs and the UI."""
+    name = (provider or config.LLM_PROVIDER).lower()
+    return {
+        "ollama": f"Ollama / {config.OLLAMA_MODEL}",
+        "claude": f"Claude / {config.CLAUDE_MODEL}",
+        "openai": f"OpenAI / {config.OPENAI_MODEL}",
+    }.get(name, name)
