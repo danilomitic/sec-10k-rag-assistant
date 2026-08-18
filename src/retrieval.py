@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from . import config, keyword, vectorstore
+from . import config, financials, keyword, rerank, vectorstore
 
 # Spellings a user might type for each ticker.
 COMPANY_ALIASES: dict[str, list[str]] = {
@@ -46,6 +46,8 @@ class RetrievedChunk:
     # "semantic", "keyword" or "both" - shown in the UI so it is visible which
     # half of the hybrid search surfaced a given excerpt.
     match: str = "semantic"
+    # Cross-encoder score, present only when reranking ran.
+    rerank_score: float | None = None
 
 
 def detect_companies(question: str) -> list[str]:
@@ -252,14 +254,61 @@ def search(
 
     Each half is asked for more candidates than we ultimately need, so that a
     chunk ranked mid-table by one method still has a chance to win on the
-    combined score.
+    combined score. When reranking is enabled the fused list is kept longer
+    still and the cross-encoder makes the final cut.
     """
     candidates = max(top_k * config.CANDIDATE_MULTIPLIER, 25)
 
     semantic = _semantic_search(question, candidates, tickers, section)
     keyword_hits = _keyword_search(question, candidates, tickers, section)
 
-    return _fuse(semantic, keyword_hits, top_k)
+    if not config.USE_RERANKER:
+        return _fuse(semantic, keyword_hits, top_k)
+
+    pool = _fuse(semantic, keyword_hits, max(config.RERANK_POOL, top_k))
+    return rerank.rerank(question, pool, top_k)
+
+
+def wants_financial_data(question: str) -> bool:
+    """True when a question should be answered from XBRL rather than from text.
+
+    The keyword test alone is too eager: "what risks does NVIDIA cite about
+    revenue concentration" contains "revenue" but wants the risk factors, not
+    the income statement. A question that names a section, or asks about risk,
+    is therefore always routed to the narrative text.
+    """
+    if not financials.is_financial_question(question):
+        return False
+    if detect_section(question) or "risk" in question.lower():
+        return False
+    return bool(financials.load())
+
+
+def _financial_chunks(tickers: list[str]) -> list[RetrievedChunk]:
+    """Wrap XBRL figures as chunks so the rest of the pipeline is unchanged."""
+    records = financials.as_excerpts(tickers)
+
+    # For multi-company questions, a pre-sorted ranking goes first: it is the
+    # excerpt the model needs most and the one it cannot derive reliably.
+    ranking = financials.ranking_excerpt(tickers)
+    if ranking:
+        records = [ranking, *records]
+
+    return [
+        RetrievedChunk(
+            text=record["text"],
+            company=record["company"],
+            ticker=record["ticker"],
+            section="XBRL financial data",
+            fiscal_year=record["fiscal_year"],
+            source_url="https://www.sec.gov/cgi-bin/browse-edgar",
+            citation=record["citation"],
+            score=1.0,
+            chunk_id=f"xbrl-{record['ticker']}",
+            match="structured data",
+        )
+        for record in records
+    ]
 
 
 def _search_with_fallback(
@@ -306,6 +355,12 @@ def retrieve(question: str) -> tuple[list[RetrievedChunk], str]:
     mentioned = detect_companies(question)
     section = detect_section(question)
     suffix = f", {section}" if section else ""
+
+    if wants_financial_data(question):
+        targets = mentioned or list(config.COMPANIES)
+        chunks = _financial_chunks(targets)
+        if chunks:
+            return chunks, f"XBRL financials ({', '.join(targets)})"
 
     if is_comparison(question):
         # No company named but clearly comparative ("which company...") - cover all.

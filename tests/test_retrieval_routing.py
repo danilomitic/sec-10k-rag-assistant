@@ -39,6 +39,21 @@ CASES: list[tuple[str, list[str], bool, str | None]] = [
 ]
 
 
+# (question, should it be answered from XBRL financial data?)
+FINANCIAL_CASES: list[tuple[str, bool]] = [
+    ("What was NVIDIA's revenue last year?", True),
+    ("Compare revenue and net income across all four companies.", True),
+    ("Which company has the best gross margin?", True),
+    ("How much did AMD spend on R&D?", True),
+    # Narrative questions that happen to contain a financial word. These must
+    # stay on the text path - the risk factors discuss revenue concentration,
+    # and an income statement cannot answer them.
+    ("What risks does NVIDIA cite about revenue concentration?", False),
+    ("Compare how AMD and Intel describe competition in their risk factors.", False),
+    ("How does Qualcomm describe its licensing business?", False),
+]
+
+
 def main() -> int:
     failures = 0
 
@@ -63,7 +78,16 @@ def main() -> int:
         else:
             print(f"ok    {question}")
 
-    print(f"\n{len(CASES) - failures}/{len(CASES)} passed")
+    for question, expect_financial in FINANCIAL_CASES:
+        actual = retrieval.wants_financial_data(question)
+        if actual != expect_financial:
+            failures += 1
+            print(f"FAIL  {question}\n        financial routing {actual} != {expect_financial}")
+        else:
+            print(f"ok    {question}")
+
+    total = len(CASES) + len(FINANCIAL_CASES)
+    print(f"\n{total - failures}/{total} passed")
     return 1 if failures else 0
 
 

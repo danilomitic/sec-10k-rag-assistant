@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from . import llm, retrieval
+from . import citations, conversation, llm, retrieval
 from .retrieval import RetrievedChunk
 
 SYSTEM_PROMPT = """You are a financial research assistant. You answer questions \
@@ -28,9 +28,35 @@ make the contrast explicit. If you have excerpts for one company but not \
 another, say which one is missing rather than filling the gap.
 5. Be specific and quote the filing's own wording where it is telling. Keep the \
 answer under 300 words.
-6. These excerpts are narrative sections, not financial statements. If asked for \
-a precise figure that is not stated verbatim in an excerpt, say it is not \
-available here instead of inferring it."""
+6. Excerpts are of two kinds. Narrative sections are prose from the filing: if \
+asked for a figure that is not stated verbatim in one, say it is not available \
+rather than inferring it. Excerpts labelled "SEC XBRL" are the exact tagged \
+figures from the filing - quote those numbers directly, state the fiscal year, \
+and note that fiscal years differ between these companies when comparing them.
+7. Amounts are in millions of US dollars unless stated otherwise. Repeat them \
+exactly as given. Do NOT do arithmetic: never compute differences, ratios, \
+sums or percentages yourself. Growth rates and margins are already provided \
+where they apply - quote those. To compare two companies, state each figure \
+and say which is larger; do not calculate by how much."""
+
+
+@dataclass
+class Plan:
+    """Everything decided before the model is called.
+
+    Separated out so the UI can show sources and stream the answer at the same
+    time, rather than waiting for the whole response to arrive.
+    """
+
+    question: str
+    search_question: str  # after follow-up rewriting; equal to question if unchanged
+    chunks: list[RetrievedChunk]
+    strategy: str
+    prompt: str
+
+    @property
+    def was_rewritten(self) -> bool:
+        return self.search_question != self.question
 
 
 @dataclass
@@ -42,6 +68,8 @@ class Answer:
     sources: list[RetrievedChunk] = field(default_factory=list)
     strategy: str = ""
     provider: str = ""
+    citation_report: citations.CitationReport | None = None
+    search_question: str = ""
 
     @property
     def companies_cited(self) -> list[str]:
@@ -65,31 +93,68 @@ def build_prompt(question: str, chunks: list[RetrievedChunk]) -> str:
     return f"EXCERPTS FROM 10-K FILINGS:\n\n{excerpts}\n\nQUESTION: {question}\n\nANSWER:"
 
 
-def ask(question: str, provider: str | None = None) -> Answer:
-    """Answer `question` from the indexed filings."""
-    chunks, strategy = retrieval.retrieve(question)
+def plan(
+    question: str,
+    history: list[dict] | None = None,
+    provider: str | None = None,
+) -> Plan:
+    """Rewrite a follow-up if needed, retrieve, and build the prompt."""
+    search_question = conversation.rewrite(question, history or [], provider=provider)
+    chunks, strategy = retrieval.retrieve(search_question)
 
-    if not chunks:
+    return Plan(
+        question=question,
+        search_question=search_question,
+        chunks=chunks,
+        strategy=strategy,
+        prompt=build_prompt(search_question, chunks) if chunks else "",
+    )
+
+
+EMPTY_INDEX_MESSAGE = (
+    "Nothing was found in the indexed filings. Has the index been built? "
+    "Run: python -m scripts.build_index"
+)
+
+
+def finalize(plan: Plan, text: str, provider: str | None = None) -> Answer:
+    """Wrap a generated answer with its sources and citation check."""
+    return Answer(
+        question=plan.question,
+        answer=text,
+        sources=plan.chunks,
+        strategy=plan.strategy,
+        provider=llm.describe(provider),
+        citation_report=citations.validate(text, len(plan.chunks)),
+        search_question=plan.search_question,
+    )
+
+
+def stream(plan: Plan, provider: str | None = None):
+    """Yield the answer piece by piece for a prepared plan."""
+    return llm.stream(prompt=plan.prompt, system=SYSTEM_PROMPT, provider=provider)
+
+
+def ask(
+    question: str,
+    provider: str | None = None,
+    history: list[dict] | None = None,
+) -> Answer:
+    """Answer `question` from the indexed filings, waiting for the full text."""
+    prepared = plan(question, history=history, provider=provider)
+
+    if not prepared.chunks:
         return Answer(
             question=question,
-            answer=(
-                "Nothing was found in the indexed filings. Has the index been "
-                "built? Run: python -m scripts.build_index"
-            ),
-            strategy=strategy,
+            answer=EMPTY_INDEX_MESSAGE,
+            strategy=prepared.strategy,
             provider=llm.describe(provider),
+            search_question=prepared.search_question,
         )
 
     text = llm.complete(
-        prompt=build_prompt(question, chunks),
+        prompt=prepared.prompt,
         system=SYSTEM_PROMPT,
         provider=provider,
     )
-
-    return Answer(
-        question=question,
-        answer=text,
-        sources=chunks,
-        strategy=strategy,
-        provider=llm.describe(provider),
-    )
+    return finalize(prepared, text, provider=provider)
