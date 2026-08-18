@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from . import citations, conversation, llm, retrieval
+from . import citations, conversation, llm, retrieval, telemetry
 from .retrieval import RetrievedChunk
 
 SYSTEM_PROMPT = """You are a financial research assistant. You answer questions \
@@ -53,6 +53,7 @@ class Plan:
     chunks: list[RetrievedChunk]
     strategy: str
     prompt: str
+    timings: dict[str, float] = field(default_factory=dict)
 
     @property
     def was_rewritten(self) -> bool:
@@ -99,8 +100,21 @@ def plan(
     provider: str | None = None,
 ) -> Plan:
     """Rewrite a follow-up if needed, retrieve, and build the prompt."""
-    search_question = conversation.rewrite(question, history or [], provider=provider)
-    chunks, strategy = retrieval.retrieve(search_question)
+    watch = telemetry.Stopwatch()
+
+    with watch.stage("rewrite"):
+        search_question = conversation.rewrite(question, history or [], provider=provider)
+
+    with watch.stage("retrieval"):
+        chunks, strategy = retrieval.retrieve(search_question)
+
+    # Reranking happens inside retrieval; surface it as its own stage so the
+    # latency table can show what it costs rather than hiding it in the total.
+    if "rerank" in retrieval.last_timings:
+        watch.record("rerank", retrieval.last_timings["rerank"])
+        watch.laps["retrieval"] = round(
+            watch.laps["retrieval"] - retrieval.last_timings["rerank"], 1
+        )
 
     return Plan(
         question=question,
@@ -108,6 +122,7 @@ def plan(
         chunks=chunks,
         strategy=strategy,
         prompt=build_prompt(search_question, chunks) if chunks else "",
+        timings=watch.laps,
     )
 
 
@@ -117,9 +132,14 @@ EMPTY_INDEX_MESSAGE = (
 )
 
 
-def finalize(plan: Plan, text: str, provider: str | None = None) -> Answer:
-    """Wrap a generated answer with its sources and citation check."""
-    return Answer(
+def finalize(
+    plan: Plan,
+    text: str,
+    provider: str | None = None,
+    llm_ms: float | None = None,
+) -> Answer:
+    """Wrap a generated answer with its sources and citation check, and log it."""
+    answer = Answer(
         question=plan.question,
         answer=text,
         sources=plan.chunks,
@@ -127,6 +147,38 @@ def finalize(plan: Plan, text: str, provider: str | None = None) -> Answer:
         provider=llm.describe(provider),
         citation_report=citations.validate(text, len(plan.chunks)),
         search_question=plan.search_question,
+    )
+
+    if llm_ms is not None:
+        plan.timings["llm"] = round(llm_ms, 1)
+    record_query(plan, answer)
+    return answer
+
+
+def record_query(plan: Plan, answer: Answer, error: str | None = None) -> None:
+    """Write one line of telemetry for this query."""
+    report = answer.citation_report
+
+    telemetry.log_query(
+        {
+            "question": plan.question,
+            "search_question": plan.search_question,
+            "rewritten": plan.was_rewritten,
+            "strategy": plan.strategy,
+            "provider": answer.provider,
+            "sources": len(plan.chunks),
+            "companies": sorted({c.ticker for c in plan.chunks}),
+            "sections": sorted({c.section for c in plan.chunks}),
+            "timings": plan.timings,
+            "total_ms": round(sum(plan.timings.values()), 1),
+            "prompt_tokens": telemetry.estimate_tokens(plan.prompt + SYSTEM_PROMPT),
+            "answer_tokens": telemetry.estimate_tokens(answer.answer),
+            "citations_cited": len(report.cited) if report else 0,
+            "citations_invalid": len(report.invalid) if report else 0,
+            "citation_problem": bool(report and report.has_problems),
+            "citation_coverage": round(report.coverage, 3) if report else 0.0,
+            "error": error,
+        }
     )
 
 
@@ -152,9 +204,11 @@ def ask(
             search_question=prepared.search_question,
         )
 
-    text = llm.complete(
-        prompt=prepared.prompt,
-        system=SYSTEM_PROMPT,
-        provider=provider,
-    )
-    return finalize(prepared, text, provider=provider)
+    watch = telemetry.Stopwatch()
+    with watch.stage("llm"):
+        text = llm.complete(
+            prompt=prepared.prompt,
+            system=SYSTEM_PROMPT,
+            provider=provider,
+        )
+    return finalize(prepared, text, provider=provider, llm_ms=watch.laps["llm"])

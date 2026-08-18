@@ -5,6 +5,8 @@ Run with:  streamlit run app.py
 
 from __future__ import annotations
 
+import time
+
 import pandas as pd
 import streamlit as st
 
@@ -171,13 +173,16 @@ def handle(question: str, provider: str) -> None:
         if prepared.chunks[0].match == "structured data":
             render_financial_view(prepared.chunks)
 
+        started = time.perf_counter()
         try:
             text = st.write_stream(rag.stream(prepared, provider=provider))
         except llm.LLMError as exc:
             st.error(str(exc))
+            rag.record_query(prepared, rag.Answer(question=question, answer=""), error=str(exc))
             return
+        llm_ms = (time.perf_counter() - started) * 1000
 
-        answer = rag.finalize(prepared, text, provider=provider)
+        answer = rag.finalize(prepared, text, provider=provider, llm_ms=llm_ms)
         st.session_state.history[-1]["answer"] = text
         render_answer(answer)
         st.session_state.answers[len(st.session_state.history) - 1] = answer

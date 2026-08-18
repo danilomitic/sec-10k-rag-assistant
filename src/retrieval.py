@@ -19,7 +19,25 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from . import config, financials, keyword, rerank, vectorstore
+from . import config, financials, keyword, rerank, telemetry, vectorstore
+
+# Per-stage timings from the most recent search, in milliseconds. A module
+# global rather than a return value so that adding measurement did not change
+# the signature of every function in the call path. Single-threaded use only,
+# which is what Streamlit gives us; a server would need this per request.
+last_timings: dict[str, float] = {}
+
+
+def _add_timing(laps: dict[str, float]) -> None:
+    """Accumulate stage timings across the searches of one query.
+
+    A comparison question runs one search per company, so the stages happen
+    several times. Recording only the last would make reranking look four
+    times cheaper than it is.
+    """
+    for stage, value in laps.items():
+        last_timings[stage] = round(last_timings.get(stage, 0.0) + value, 1)
+
 
 # Spellings a user might type for each ticker.
 COMPANY_ALIASES: dict[str, list[str]] = {
@@ -259,14 +277,22 @@ def search(
     """
     candidates = max(top_k * config.CANDIDATE_MULTIPLIER, 25)
 
-    semantic = _semantic_search(question, candidates, tickers, section)
-    keyword_hits = _keyword_search(question, candidates, tickers, section)
+    watch = telemetry.Stopwatch()
+    with watch.stage("semantic"):
+        semantic = _semantic_search(question, candidates, tickers, section)
+    with watch.stage("keyword"):
+        keyword_hits = _keyword_search(question, candidates, tickers, section)
 
     if not config.USE_RERANKER:
+        _add_timing(watch.laps)
         return _fuse(semantic, keyword_hits, top_k)
 
     pool = _fuse(semantic, keyword_hits, max(config.RERANK_POOL, top_k))
-    return rerank.rerank(question, pool, top_k)
+    with watch.stage("rerank"):
+        results = rerank.rerank(question, pool, top_k)
+
+    _add_timing(watch.laps)
+    return results
 
 
 def wants_financial_data(question: str) -> bool:
@@ -352,6 +378,8 @@ def retrieve(question: str) -> tuple[list[RetrievedChunk], str]:
     Returns the chunks and a description of the strategy used, so the UI can
     show which path was taken.
     """
+    last_timings.clear()
+
     mentioned = detect_companies(question)
     section = detect_section(question)
     suffix = f", {section}" if section else ""
