@@ -284,9 +284,12 @@ vector search that gets all the attention costs 143ms for a four-company query,
 the cross-encoder costs 1,960ms. And **the structured path is effectively free**,
 because it is a dictionary lookup rather than a search.
 
-All of it is dwarfed by generation: `llama3.1:8b` on CPU takes 30-90 seconds,
-which is why streaming matters more than any retrieval optimisation here. On a
-hosted model, retrieval becomes the part worth tuning again.
+All of it is dwarfed by generation. Measured end to end with
+`--with-llm`, `llama3.1:8b` on this CPU took 99-150 seconds per answer,
+varying with how long the answer is rather than how much was retrieved. That is
+roughly fifty times the entire retrieval budget, which is why streaming the
+answer matters more here than any retrieval optimisation. On a hosted model
+generation drops to seconds and retrieval becomes worth tuning again.
 
 ## Watching it in production
 
@@ -419,7 +422,7 @@ providers with one line in `.env`:
 
 | `LLM_PROVIDER` | Cost | Notes |
 |---|---|---|
-| `ollama` *(default)* | Free | No API key needed, so the project runs out of the box. 30–90 s per answer on CPU |
+| `ollama` *(default)* | Free | No API key needed, so the project runs out of the box. Measured at 99–150 s per answer on a laptop CPU |
 | `claude` | ~cents | Noticeably better on multi-company comparison. Needs `ANTHROPIC_API_KEY` |
 | `openai` | ~cents | Needs `OPENAI_API_KEY` |
 

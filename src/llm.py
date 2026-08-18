@@ -210,9 +210,10 @@ def complete(prompt: str, system: str = "", provider: str | None = None) -> str:
 def stream(prompt: str, system: str = "", provider: str | None = None) -> Iterator[str]:
     """Yield the answer in pieces as the model produces it.
 
-    An 8B model on CPU takes 30-90 seconds for a full answer. Streaming does
-    not make it faster, but watching the text appear is the difference between
-    a system that looks slow and one that looks broken.
+    An 8B model on CPU took 99-150 seconds per answer when measured with
+    scripts/benchmark.py. Streaming does not make it faster, but watching the
+    text appear is the difference between a system that looks slow and one that
+    looks broken.
     """
     name = (provider or config.LLM_PROVIDER).lower()
 
