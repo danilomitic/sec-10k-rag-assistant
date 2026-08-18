@@ -86,10 +86,14 @@ RRF_K = 60
 USE_RERANKER = os.getenv("USE_RERANKER", "true").lower() in ("1", "true", "yes")
 RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
-# How many fused candidates the reranker is given to choose from. Too few and
-# it cannot rescue anything the first stage ranked poorly; too many and it slows
-# down for no gain.
-RERANK_POOL = 20
+# How many fused candidates the reranker is given to choose from. The
+# cross-encoder is the slowest part of retrieval by two orders of magnitude, so
+# this is the setting that decides what a query costs. Swept from 6 to 20: the
+# quality differences across that range are within the noise of a 12-question
+# evaluation, while a four-company query goes from 2.2s to 6.5s of reranking.
+# 8 is chosen for that reason - not because it scored highest, but because
+# nothing above it scored better enough to pay for.
+RERANK_POOL = int(os.getenv("RERANK_POOL", "8"))
 
 # How many chunks to retrieve *per company* for a comparison question. Lower,
 # because the context of several companies has to fit in one prompt.
