@@ -80,6 +80,17 @@ CANDIDATE_MULTIPLIER = 6
 # it damps the gap between rank 1 and rank 2 so a single method cannot dominate.
 RRF_K = 60
 
+# A cross-encoder reads question and chunk together and reorders the shortlist
+# the fast search produced. Set USE_RERANKER=false to skip it - the first query
+# then avoids an ~80 MB model download and a second or two of scoring.
+USE_RERANKER = os.getenv("USE_RERANKER", "true").lower() in ("1", "true", "yes")
+RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+
+# How many fused candidates the reranker is given to choose from. Too few and
+# it cannot rescue anything the first stage ranked poorly; too many and it slows
+# down for no gain.
+RERANK_POOL = 20
+
 # How many chunks to retrieve *per company* for a comparison question. Lower,
 # because the context of several companies has to fit in one prompt.
 TOP_K_PER_COMPANY = 4

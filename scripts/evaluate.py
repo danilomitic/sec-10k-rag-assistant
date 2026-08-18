@@ -23,6 +23,11 @@ and costs nothing:
             wording the topic is about? Coverage only proves *something* came
             back; this proves the right thing did.
   section   what share of retrieved chunks came from the expected section.
+  position  where the first supporting excerpt lands in the list handed to the
+            model. Presence is not enough: excerpt 1 gets read more carefully
+            than excerpt 12, so a change that only reorders results still
+            matters. This is the metric that shows what reranking does, once
+            "is it there at all" has saturated.
 
 Run with:  python -m scripts.evaluate
 """
@@ -124,6 +129,7 @@ def evaluate(min_evidence: float = 0.0) -> int:
     total_covered = 0
     total_with_evidence = 0
     section_scores: list[float] = []
+    first_positions: list[int] = []
 
     print(f"{'':2} {'question':58} {'cover':>6} {'evid':>6} {'sect':>6}")
     print("-" * 82)
@@ -139,9 +145,19 @@ def evaluate(min_evidence: float = 0.0) -> int:
         # Evidence is stricter: the company's chunks must contain the wording.
         with_evidence = []
         for ticker in case.expect_companies:
-            texts = [c.text for c in chunks if c.ticker == ticker]
-            if any(re.search(case.pattern, t, re.IGNORECASE) for t in texts):
+            # Ranked within that company's own excerpts. A comparison question
+            # returns the companies in blocks, so an absolute position would
+            # mostly measure which block a company happens to sit in rather
+            # than how well its excerpts were ordered.
+            own = [chunk for chunk in chunks if chunk.ticker == ticker]
+            positions = [
+                position
+                for position, chunk in enumerate(own, start=1)
+                if re.search(case.pattern, chunk.text, re.IGNORECASE)
+            ]
+            if positions:
                 with_evidence.append(ticker)
+                first_positions.append(positions[0])
 
         if case.expect_section and chunks:
             in_section = sum(1 for c in chunks if c.section == case.expect_section)
@@ -175,6 +191,12 @@ def evaluate(min_evidence: float = 0.0) -> int:
     if section_scores:
         mean_section = sum(section_scores) / len(section_scores)
         print(f"Section accuracy : {mean_section:.0%} of retrieved chunks in the expected section")
+    if first_positions:
+        mean_position = sum(first_positions) / len(first_positions)
+        print(
+            f"First evidence at: rank {mean_position:.2f} within the company's "
+            "own excerpts (lower is better)"
+        )
 
     if failures:
         print(f"\n{len(failures)} case(s) where a company was named but its evidence never surfaced:")
