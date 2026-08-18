@@ -1,0 +1,20 @@
+# Secrets
+.env
+
+# Generated vector database - rebuilt with scripts/build_index.py
+data/chroma/
+
+# EDGAR's local filing cache
+.edgar/
+
+# Python
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

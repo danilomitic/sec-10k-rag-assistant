@@ -1,0 +1,23 @@
+# Pinned to the versions this project was built and evaluated with, so a clone
+# reproduces the numbers in the README rather than whatever resolves today.
+
+# --- Data ingestion ---
+edgartools==5.49.0        # downloads 10-K filings from SEC EDGAR
+
+# --- Retrieval ---
+sentence-transformers==5.7.0  # embeddings (semantic search)
+chromadb==1.5.9               # vector store
+rank-bm25==0.2.2              # keyword search, fused with the above
+
+# --- UI ---
+streamlit==1.61.1
+
+# --- Utilities ---
+python-dotenv==1.2.3
+requests==2.34.2          # used to talk to the local Ollama server
+
+# --- Optional LLM providers ---
+# Only needed if you set LLM_PROVIDER=claude or LLM_PROVIDER=openai.
+# The default provider (ollama) requires neither.
+anthropic==0.122.0
+openai==3.2.0
