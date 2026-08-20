@@ -1,6 +1,6 @@
 # 10-K Research Assistant
 
-[![CI](https://github.com/danilomitic16210-design/portfoliorag/actions/workflows/ci.yml/badge.svg)](https://github.com/danilomitic16210-design/portfoliorag/actions/workflows/ci.yml)
+[![CI](https://github.com/danilomitic/sec-10k-rag-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/danilomitic/sec-10k-rag-assistant/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.12-blue)
 ![Tests](https://img.shields.io/badge/tests-94%20passing-brightgreen)
 ![Evaluation](https://img.shields.io/badge/retrieval%20evidence-97%25-brightgreen)
@@ -67,8 +67,8 @@ from taking it seriously:
 ### With Docker (nothing else installed)
 
 ```bash
-git clone https://github.com/danilomitic16210-design/portfoliorag.git
-cd portfoliorag
+git clone https://github.com/danilomitic/sec-10k-rag-assistant.git
+cd sec-10k-rag-assistant
 docker compose up
 ```
 
