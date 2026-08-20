@@ -57,6 +57,36 @@ def _add_timing(laps: dict[str, float]) -> None:
     _timings.set(current)
 
 
+# Semiconductor companies a user is likely to ask about that are NOT indexed.
+# Answering "what does Broadcom say about tariffs" from Qualcomm's filing would
+# be worse than useless, and retrieval alone cannot notice: the question is
+# full of on-topic vocabulary and returns confident, well-scored chunks from
+# the wrong company. Naming the peers is a small, honest fix for a failure the
+# scores cannot see - it is not a general entity check, and does not pretend to
+# be one.
+UNSUPPORTED_COMPANIES: dict[str, list[str]] = {
+    "Broadcom": ["broadcom", "avgo"],
+    "TSMC": ["tsmc", "taiwan semiconductor manufacturing"],
+    "Samsung": ["samsung"],
+    "Micron": ["micron"],
+    "Texas Instruments": ["texas instruments"],
+    "Marvell": ["marvell"],
+    "Analog Devices": ["analog devices"],
+    "Apple": ["apple"],
+    "Arm Holdings": ["arm holdings"],
+}
+
+
+def detect_unsupported_companies(question: str) -> list[str]:
+    """Companies named in the question that this system does not have filings for."""
+    lowered = question.lower()
+    return [
+        name
+        for name, aliases in UNSUPPORTED_COMPANIES.items()
+        if any(re.search(rf"\b{re.escape(alias)}\b", lowered) for alias in aliases)
+    ]
+
+
 # Spellings a user might type for each ticker.
 COMPANY_ALIASES: dict[str, list[str]] = {
     "NVDA": ["nvidia", "nvda"],

@@ -89,6 +89,21 @@ def production_client():
         yield test_client
 
 
+@pytest.fixture(autouse=True)
+def fresh_rate_limiter(monkeypatch):
+    """Give every test its own bucket.
+
+    The limiter is process-global by design, which would otherwise let one
+    test's requests throttle another's and make failures depend on test order.
+    """
+    from api import ratelimit
+
+    bucket = ratelimit.TokenBucket(rate=ratelimit.limiter.rate, capacity=ratelimit.limiter.capacity)
+    monkeypatch.setattr(ratelimit, "limiter", bucket)
+    monkeypatch.setattr("api.main.limiter", bucket)
+    return bucket
+
+
 @pytest.fixture
 def chunk_factory():
     """Build RetrievedChunk objects without touching the index.

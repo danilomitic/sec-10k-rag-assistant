@@ -37,6 +37,10 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # Test files legitimately re-import and shadow for fixtures.
 "tests/*" = ["B011"]
+# The evaluation set is written as dict(...) calls rather than literals because
+# it is read far more often than it is executed, and keyword arguments make
+# sixty-three cases scannable in a way that quoted keys do not.
+"scripts/build_eval_set.py" = ["C408"]
 
 [tool.mypy]
 python_version = "3.12"

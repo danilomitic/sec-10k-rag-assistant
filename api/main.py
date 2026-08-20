@@ -24,8 +24,9 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from api import schemas
+from api.ratelimit import client_key, limiter
 from src import config, financials, llm, rag, rerank, retrieval, telemetry, vectorstore
-from src.errors import IndexUnavailableError, RAGError
+from src.errors import IndexUnavailableError, RAGError, RateLimitedError
 
 logger = logging.getLogger("tenk.api")
 
@@ -98,6 +99,22 @@ async def add_request_id(request: Request, call_next):
 
 def _request_id(request: Request) -> str:
     return getattr(request.state, "request_id", "unknown")
+
+
+def _enforce_rate_limit(request: Request) -> None:
+    """Throttle the endpoints that call a model.
+
+    /health and /companies are exempt: they are cheap, and a load balancer
+    polling health should never be turned away.
+    """
+    allowed, retry_after = limiter.allow(client_key(request))
+    if allowed:
+        return
+
+    raise RateLimitedError(
+        f"rate limit exceeded by {client_key(request)}",
+        user_message=(f"Too many requests. Please wait {retry_after:.0f}s and try again."),
+    )
 
 
 @app.exception_handler(RAGError)
@@ -220,6 +237,8 @@ async def search(payload: schemas.SearchRequest, request: Request) -> schemas.Se
     is the first thing to look at when an answer seems wrong.
     """
 
+    _enforce_rate_limit(request)
+
     def run():
         retrieval.reset_timings()
         if payload.tickers or payload.section:
@@ -254,6 +273,7 @@ async def ask(payload: schemas.AskRequest, request: Request) -> schemas.AskRespo
     deliberate - the alternative is a 200 carrying an answer built on no
     evidence, which is the failure this project exists to avoid.
     """
+    _enforce_rate_limit(request)
     history = [turn.model_dump() for turn in payload.history]
 
     def run():

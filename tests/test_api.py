@@ -160,3 +160,43 @@ class TestMetrics:
     def test_returns_a_summary(self, client) -> None:
         body = client.get("/metrics").json()
         assert "queries" in body
+
+
+class TestRateLimiting:
+    """Every /ask costs a model call, so an unprotected endpoint is a bill."""
+
+    def test_bursts_are_allowed_then_throttled(self, client, monkeypatch) -> None:
+        from api import ratelimit
+
+        # No refill and a burst of two, so the third request must be refused.
+        bucket = ratelimit.TokenBucket(rate=0.0, capacity=2)
+        monkeypatch.setattr(ratelimit, "limiter", bucket)
+        monkeypatch.setattr("api.main.limiter", bucket)
+
+        codes = [client.post("/search", json={"query": "tariffs"}).status_code for _ in range(4)]
+
+        assert codes[:2] == [200, 200], "the burst allowance should be honoured"
+        assert 429 in codes[2:], "further requests should be throttled"
+
+    def test_health_is_never_throttled(self, client, monkeypatch) -> None:
+        """A load balancer polling health must not be turned away."""
+        from api import ratelimit
+
+        exhausted = ratelimit.TokenBucket(rate=0.0, capacity=0)
+        monkeypatch.setattr(ratelimit, "limiter", exhausted)
+        monkeypatch.setattr("api.main.limiter", exhausted)
+
+        assert client.get("/health").status_code == 200
+
+    def test_forwarded_header_identifies_the_client(self) -> None:
+        """Behind a proxy the socket address is the proxy's, not the caller's."""
+        from types import SimpleNamespace
+
+        from api.ratelimit import client_key
+
+        request = SimpleNamespace(
+            headers={"x-forwarded-for": "203.0.113.7, 10.0.0.1"},
+            client=SimpleNamespace(host="10.0.0.1"),
+        )
+        # Only the first entry is trusted; the rest can be set by the caller.
+        assert client_key(request) == "203.0.113.7"

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from . import citations, conversation, guardrails, llm, retrieval, telemetry
+from . import citations, config, conversation, guardrails, llm, retrieval, telemetry
 from .errors import NoEvidenceError
 from .retrieval import RetrievedChunk
 
@@ -112,6 +112,20 @@ def plan(
     Raises InvalidQuestionError for input that should not reach a model at all.
     """
     question = guardrails.validate_question(question)
+
+    # A question about a company we do not index cannot be answered from the
+    # ones we do, and retrieval will happily return confident chunks from the
+    # wrong filing if allowed to try.
+    unsupported = retrieval.detect_unsupported_companies(question)
+    if unsupported and not retrieval.detect_companies(question):
+        raise NoEvidenceError(
+            f"question names companies that are not indexed: {unsupported}",
+            user_message=(
+                f"{', '.join(unsupported)} is not among the indexed filings. "
+                f"This system covers only {', '.join(config.COMPANIES.values())}."
+            ),
+        )
+
     watch = telemetry.Stopwatch()
 
     with watch.stage("rewrite"):

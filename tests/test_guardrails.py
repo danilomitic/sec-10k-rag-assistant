@@ -100,11 +100,25 @@ class TestEvidenceSufficiency:
         chunks = [chunk_factory(score=0.05), chunk_factory(score=0.8)]
         assert guardrails.has_sufficient_evidence(chunks) is True
 
-    def test_negative_rerank_score_is_insufficient(self, chunk_factory) -> None:
-        """A cross-encoder scores pairs, and a negative score means unrelated."""
-        chunks = [chunk_factory(score=0.4, rerank_score=-8.0)]
+    def test_score_below_the_floor_is_insufficient(self, chunk_factory) -> None:
+        """Expressed against the configured floor rather than a literal.
+
+        The floor is calibrated against the evaluation set and has already
+        moved once; a test pinned to the old number would have failed for the
+        wrong reason.
+        """
+        chunks = [chunk_factory(score=0.4, rerank_score=config.MIN_RERANK_SCORE - 1)]
         assert guardrails.has_sufficient_evidence(chunks) is False
 
-    def test_positive_rerank_score_is_sufficient(self, chunk_factory) -> None:
+    def test_score_above_the_floor_is_sufficient(self, chunk_factory) -> None:
+        chunks = [chunk_factory(score=0.1, rerank_score=config.MIN_RERANK_SCORE + 1)]
+        assert guardrails.has_sufficient_evidence(chunks) is True
+
+    def test_a_strong_rerank_score_is_sufficient(self, chunk_factory) -> None:
         chunks = [chunk_factory(score=0.1, rerank_score=4.5)]
         assert guardrails.has_sufficient_evidence(chunks) is True
+
+    def test_similarity_does_not_override_the_reranker(self, chunk_factory) -> None:
+        """The cross-encoder read the pair; the embedding only compared vectors."""
+        chunks = [chunk_factory(score=0.95, rerank_score=config.MIN_RERANK_SCORE - 5)]
+        assert guardrails.has_sufficient_evidence(chunks) is False

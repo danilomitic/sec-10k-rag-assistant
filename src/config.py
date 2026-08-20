@@ -100,11 +100,20 @@ RERANK_POOL = int(os.getenv("RERANK_POOL", "8"))
 TOP_K_PER_COMPANY = 4
 
 # Below this similarity, retrieved text is treated as unrelated to the question
-# rather than as weak evidence. Handing a model a context of near-misses and
-# asking it to answer is how confident, invented answers are produced, so the
-# system refuses instead. 0.25 sits well under the ~0.45 seen for genuine but
-# loose matches in the evaluation set.
+# rather than as weak evidence, and the system refuses instead of inviting the
+# model to invent a connection. Applies only when no reranker score exists.
 MIN_EVIDENCE_SCORE = float(os.getenv("MIN_EVIDENCE_SCORE", "0.25"))
+
+# The same floor on the cross-encoder's scale, which is logits rather than
+# similarity. Calibrated against the 63-case evaluation set rather than chosen:
+# the lowest-scoring question that *should* be answered came in at -6.9
+# ("compare profitability across all four companies"), so the floor sits below
+# that with margin. It is deliberately loose. Measuring the two populations
+# showed they overlap - an unanswerable question about tomorrow's weather
+# scores -2.5, above many legitimate ones - so this catches only text that is
+# unrelated by any reading. Everything subtler is left to the model to decline,
+# which is what scripts/evaluate_answers.py measures.
+MIN_RERANK_SCORE = float(os.getenv("MIN_RERANK_SCORE", "-8.0"))
 
 # --------------------------------------------------------------------------
 # Input limits
@@ -118,6 +127,17 @@ MAX_QUESTION_CHARS = int(os.getenv("MAX_QUESTION_CHARS", "500"))
 # follow-up. Bounded so a long session cannot grow the rewrite prompt without
 # limit.
 MAX_HISTORY_TURNS = int(os.getenv("MAX_HISTORY_TURNS", "6"))
+
+# Requests per minute per client for the endpoints that call a model. Generous
+# for a person, restrictive for a script: every /ask is seconds of CPU locally
+# or money on a hosted provider.
+RATE_LIMIT_PER_MINUTE = int(os.getenv("RATE_LIMIT_PER_MINUTE", "20"))
+RATE_LIMIT_BURST = int(os.getenv("RATE_LIMIT_BURST", "5"))
+
+# Query text is logged so the Metrics page can show what people ask, which is
+# the whole point of having telemetry. On a public deployment that is user
+# content: set this to false to keep the timings and drop the wording.
+LOG_QUESTION_TEXT = os.getenv("LOG_QUESTION_TEXT", "true").lower() in ("1", "true", "yes")
 
 # --------------------------------------------------------------------------
 # LLM

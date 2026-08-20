@@ -38,7 +38,7 @@ METRICS: dict[str, str] = {
 FINANCIAL_KEYWORDS = [
     r"\brevenue[s]?\b",
     r"\bsales\b",
-    r"\bprofit\b",
+    r"\bprofitab\w*\b",  # profitable, profitability
     r"\bincome\b",
     r"\bearnings\b",
     r"\bmargin[s]?\b",

@@ -80,6 +80,13 @@ class ProviderTimeoutError(ProviderError):
     user_message = "The language model took too long to respond."
 
 
+class RateLimitedError(RAGError):
+    """The caller is asking faster than the service will answer."""
+
+    status_code = 429
+    user_message = "Too many requests. Please wait a moment and try again."
+
+
 class InvalidQuestionError(RAGError):
     """The question itself is unusable - empty, or far too long."""
 

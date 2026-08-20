@@ -57,8 +57,19 @@ def estimate_tokens(text: str) -> int:
 
 
 def log_query(record: dict) -> None:
-    """Append one query record. Never raises."""
+    """Append one query record. Never raises.
+
+    Question text is dropped when LOG_QUESTION_TEXT is off: a deployment open
+    to the public is logging other people's words, and the timings and routing
+    - which is what the metrics are for - do not need them.
+    """
     try:
+        if not config.LOG_QUESTION_TEXT:
+            record = dict(record)
+            for field_name in ("question", "search_question"):
+                if field_name in record:
+                    record[field_name] = f"<redacted:{len(record[field_name])} chars>"
+
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         record.setdefault("timestamp", time.strftime("%Y-%m-%dT%H:%M:%S"))
         with LOG_PATH.open("a", encoding="utf-8") as handle:

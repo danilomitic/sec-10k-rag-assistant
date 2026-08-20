@@ -109,7 +109,7 @@ def has_sufficient_evidence(chunks: list) -> bool:
             # the embedding similarity compared them only in the abstract. A
             # chunk the reranker scored negative is not rescued by having
             # looked superficially similar.
-            if rerank_score > 0:
+            if rerank_score >= config.MIN_RERANK_SCORE:
                 return True
             continue
 
