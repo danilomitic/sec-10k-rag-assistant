@@ -1,0 +1,97 @@
+# Three services: the API, the Streamlit UI, and Ollama for local generation.
+#
+# Ollama runs as its own container rather than inside the app image. The model
+# weights are five gigabytes and have nothing to do with this code; keeping
+# them in a named volume means rebuilding the app does not re-download them,
+# and pointing at a hosted provider instead is a matter of not starting this
+# service.
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama-models:/root/.ollama
+    ports:
+      - "11434:11434"
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  # Runs once to pull the model, then exits. Without it the first question
+  # fails on a fresh machine with a confusing "model not found".
+  model-init:
+    image: ollama/ollama:latest
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["ollama", "pull", "${OLLAMA_MODEL:-llama3.1:8b}"]
+    restart: "no"
+
+  # Builds the vector index into a shared volume, then exits. Both the API and
+  # the UI wait for it, so neither starts up able to accept a question it
+  # cannot answer.
+  indexer:
+    build: .
+    command: python -m scripts.build_index
+    environment:
+      SEC_IDENTITY: ${SEC_IDENTITY:-}
+    volumes:
+      - chroma-data:/app/data/chroma
+      - model-cache:/home/app/.cache/huggingface
+    restart: "no"
+
+  api:
+    build: .
+    depends_on:
+      indexer:
+        condition: service_completed_successfully
+    environment:
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.1:8b}
+      # Passed through when set; never baked into the image.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      SEC_IDENTITY: ${SEC_IDENTITY:-}
+    ports:
+      - "8000:8000"
+    volumes:
+      - chroma-data:/app/data/chroma
+      - model-cache:/home/app/.cache/huggingface
+      - query-logs:/app/data/logs
+
+  ui:
+    build: .
+    depends_on:
+      indexer:
+        condition: service_completed_successfully
+    command:
+      - streamlit
+      - run
+      - app.py
+      - --server.address=0.0.0.0
+      - --server.port=8501
+      - --server.headless=true
+    environment:
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.1:8b}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    ports:
+      - "8501:8501"
+    volumes:
+      - chroma-data:/app/data/chroma
+      - model-cache:/home/app/.cache/huggingface
+      - query-logs:/app/data/logs
+
+volumes:
+  ollama-models:
+  chroma-data:
+  model-cache:
+  query-logs:

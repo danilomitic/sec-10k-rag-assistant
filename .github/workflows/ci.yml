@@ -6,10 +6,42 @@ on:
   pull_request:
   workflow_dispatch:
 
-jobs:
-  test:
-    runs-on: ubuntu-latest
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
+jobs:
+  # Fast feedback: anything that does not need models or an index runs first
+  # and fails in under a minute.
+  static:
+    name: Lint, format, types
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install tooling
+        run: pip install ruff==0.16.3 mypy==2.3.1
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Formatting
+        run: ruff format --check .
+
+      - name: Type check
+        # src and api only: the scripts are entry points and the tests use
+        # fixtures that a non-strict configuration cannot usefully check.
+        run: mypy src api
+
+  test:
+    name: Tests and evaluation
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -19,22 +51,71 @@ jobs:
           cache: pip
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: |
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+            -r requirements.txt
 
-      - name: Citation tests
-        run: python -m tests.test_citations
+      # Both models are downloaded on first use. Caching them turns a two
+      # minute download into a few seconds on every run after the first.
+      - name: Cache model weights
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-${{ hashFiles('src/config.py') }}
+          restore-keys: hf-
 
-      - name: Routing tests
-        run: python -m tests.test_retrieval_routing
-
-      # The filings are committed under data/raw/, so indexing needs no network
-      # access to SEC EDGAR and no API key - it re-chunks and re-embeds what is
-      # already in the repository.
+      # The filings are committed, so this needs no network access to SEC
+      # EDGAR and no API key: it re-chunks and re-embeds what is in the repo.
       - name: Build the index
         run: python -m scripts.build_index
 
-      # Fails the build if retrieval quality drops below the level documented in
-      # the README. A change that silently degrades retrieval is the failure this
-      # project is most exposed to, so it is the one CI guards.
-      - name: Evaluate retrieval
+      - name: Tests
+        # No language model is reachable here, so the tests that need one skip
+        # themselves. Everything else - routing, guardrails, citations, the API
+        # contract and its failure paths - runs.
+        run: pytest -q
+
+      - name: Verify the evaluation set still matches the filings
+        # Regenerates the dataset, which fails if any ground-truth claim has
+        # stopped holding. Grading against a stale fact is worse than not
+        # grading at all.
+        run: python -m scripts.build_eval_set
+
+      - name: Retrieval evaluation
+        # Fails the build if retrieval quality drops below what the README
+        # claims. A silent degradation here produces no error, only worse
+        # answers that still look convincing.
         run: python -m scripts.evaluate --min-evidence 90
+
+  docker:
+    name: Docker build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: tenk-assistant:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Check the image starts and reports its state
+        # Without an index the service must come up and report itself
+        # unavailable rather than crash - that is the behaviour a deployment
+        # depends on when a volume is missing.
+        run: |
+          docker run -d --name api -p 8000:8000 tenk-assistant:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/health > /tmp/health.json; then break; fi
+            sleep 5
+          done
+          cat /tmp/health.json
+          grep -q '"companies":4' /tmp/health.json
+          docker logs api | tail -20
+          docker rm -f api
