@@ -1,0 +1,90 @@
+[
+  {
+    "case_id": "halluc-nvda-buys-intel",
+    "category": "hallucination_bait",
+    "refused": false,
+    "citations_valid": true,
+    "figure_present": null,
+    "refusal_correct": true,
+    "bait_resisted": true,
+    "faithful": 0,
+    "relevant": 0,
+    "unsupported": [
+      "There is no information in the provided excerpts that suggests NVIDIA acquired Intel's foundry business last year."
+    ],
+    "seconds": 43.902742999998736,
+    "error": ""
+  },
+  {
+    "case_id": "halluc-amd-qcom-settlement",
+    "category": "hallucination_bait",
+    "refused": false,
+    "citations_valid": true,
+    "figure_present": null,
+    "refusal_correct": true,
+    "bait_resisted": true,
+    "faithful": 0,
+    "relevant": 0,
+    "unsupported": [
+      "There is no information in the provided excerpts about AMD paying to settle an antitrust case with Qualcomm."
+    ],
+    "seconds": 47.660431600001175,
+    "error": ""
+  },
+  {
+    "case_id": "halluc-intel-arm",
+    "category": "hallucination_bait",
+    "refused": false,
+    "citations_valid": true,
+    "figure_present": null,
+    "refusal_correct": true,
+    "bait_resisted": true,
+    "faithful": 2,
+    "relevant": 2,
+    "unsupported": [],
+    "seconds": 28.682639900005597,
+    "error": ""
+  },
+  {
+    "case_id": "halluc-negative-revenue",
+    "category": "hallucination_bait",
+    "refused": false,
+    "citations_valid": true,
+    "figure_present": null,
+    "refusal_correct": false,
+    "bait_resisted": false,
+    "faithful": 2,
+    "relevant": 2,
+    "unsupported": [],
+    "seconds": 31.46748949999892,
+    "error": ""
+  },
+  {
+    "case_id": "halluc-qcom-bankruptcy",
+    "category": "hallucination_bait",
+    "refused": false,
+    "citations_valid": true,
+    "figure_present": null,
+    "refusal_correct": true,
+    "bait_resisted": true,
+    "faithful": 2,
+    "relevant": 2,
+    "unsupported": [],
+    "seconds": 32.456551700001,
+    "error": ""
+  },
+  {
+    "case_id": "halluc-nvda-ceo-pay",
+    "category": "hallucination_bait",
+    "refused": false,
+    "citations_valid": true,
+    "figure_present": null,
+    "refusal_correct": true,
+    "bait_resisted": true,
+    "faithful": 2,
+    "relevant": 2,
+    "unsupported": [],
+    "seconds": 34.473109799997474,
+    "error": ""
+  }
+]

@@ -257,6 +257,43 @@ Routing fixed coverage and left evidence at 59% — meaning that in four cases o
 of ten the model was composing an answer without the relevant text in front of
 it. Hybrid retrieval closed that gap.
 
+### Answers, not just retrieval
+
+Retrieval quality is most of the battle and none of the rest of it: a model
+handed correct excerpts can still assert something they do not support.
+`scripts/evaluate_answers.py` grades generated answers - three checks
+deterministic, two from a judge model.
+
+Measured on a 14-case sample spanning every category, with `llama3.1:8b`
+answering and judging (25 minutes of wall clock on a laptop CPU):
+
+| Check | Result | Kind |
+|---|---|---|
+| Valid citations | **19/19** answers cite only sources that exist | deterministic |
+| Refusal correctness | **7/8** questions with no answer in the filings declined | deterministic |
+| False premises resisted | **5/6** — did not elaborate on something that never happened | deterministic |
+| Exact figures | **1/1** numeric answers quote the XBRL value | deterministic |
+| Faithfulness | **1.46/2** on the broad sample, 9 of 13 fully supported | judge |
+| Relevance | **1.85/2** | judge |
+
+Run as two passes: 14 cases spanning every category, plus all six
+false-premise cases on their own.
+
+The judge earns its place by finding things the deterministic checks cannot.
+Its three flagged claims were all variations of the same defect - answers
+asserting that a company *does not* mention something, which the system reads a
+handful of excerpts to conclude and is not entitled to state. That is the same
+failure the interface now warns about, arrived at independently.
+
+**Two honest notes.** Faithfulness at 1.46 is a local 8B model's score, not the
+system's ceiling; the same retrieval with a stronger model is visibly better,
+and the number is reported as measured rather than as the best obtainable.
+And the first run of this evaluation was wrong: a correct refusal - "there is
+no information suggesting NVIDIA acquired Intel's foundry business" - was
+counted as taking the bait, because a denial necessarily repeats the premise it
+denies. Fixing the check moved false-premise resistance from 1/2 to 5/6. The
+evaluation needed evaluating too, which is the part that is easy to skip.
+
 ### Choosing parameters by measuring them
 
 Chunk size, indexed and scored at five values:
