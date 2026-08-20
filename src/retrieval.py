@@ -17,15 +17,29 @@ guaranteed representation in the context.
 from __future__ import annotations
 
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 from . import config, financials, keyword, rerank, telemetry, vectorstore
 
-# Per-stage timings from the most recent search, in milliseconds. A module
-# global rather than a return value so that adding measurement did not change
-# the signature of every function in the call path. Single-threaded use only,
-# which is what Streamlit gives us; a server would need this per request.
-last_timings: dict[str, float] = {}
+# Per-stage timings for the query being served, in milliseconds.
+#
+# A ContextVar rather than a plain global: under the API, several requests are
+# in flight at once, and a shared dict would interleave their measurements into
+# numbers belonging to no single query. ContextVars give each request - and each
+# asyncio task or thread - its own view, while still keeping the timings out of
+# every function signature along the call path.
+_timings: ContextVar[dict[str, float]] = ContextVar("retrieval_timings")
+
+
+def reset_timings() -> None:
+    """Start a fresh measurement for the current request."""
+    _timings.set({})
+
+
+def get_timings() -> dict[str, float]:
+    """Stage timings accumulated for the current request."""
+    return dict(_timings.get({}))
 
 
 def _add_timing(laps: dict[str, float]) -> None:
@@ -35,8 +49,10 @@ def _add_timing(laps: dict[str, float]) -> None:
     several times. Recording only the last would make reranking look four
     times cheaper than it is.
     """
+    current = dict(_timings.get({}))
     for stage, value in laps.items():
-        last_timings[stage] = round(last_timings.get(stage, 0.0) + value, 1)
+        current[stage] = round(current.get(stage, 0.0) + value, 1)
+    _timings.set(current)
 
 
 # Spellings a user might type for each ticker.
@@ -201,7 +217,7 @@ def _semantic_search(
     tickers: list[str] | None,
     section: str | None,
 ) -> list[RetrievedChunk]:
-    collection = vectorstore.get_collection()
+    collection = vectorstore.require_collection()
 
     results = collection.query(
         query_embeddings=vectorstore.embed([question]),
@@ -378,7 +394,7 @@ def retrieve(question: str) -> tuple[list[RetrievedChunk], str]:
     Returns the chunks and a description of the strategy used, so the UI can
     show which path was taken.
     """
-    last_timings.clear()
+    reset_timings()
 
     mentioned = detect_companies(question)
     section = detect_section(question)

@@ -16,6 +16,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from . import guardrails
+
 CITATION_PATTERN = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 
 # Split on sentence enders, keeping it crude on purpose: this only feeds a
@@ -39,14 +41,24 @@ class CitationReport:
         """Share of sentences carrying at least one citation."""
         return self.sentences_with_citation / self.sentences if self.sentences else 0.0
 
+    is_refusal: bool = False
+
     @property
     def has_problems(self) -> bool:
         # Low coverage alone is not an error - a closing summary sentence
         # legitimately carries no citation - so only fabricated numbers and
         # wholly uncited answers count as problems.
-        return bool(self.invalid) or (self.sentences > 0 and not self.cited)
+        #
+        # A refusal is exempt from the second rule: "the filings do not cover
+        # this" is the correct answer to some questions and has nothing to
+        # cite. Flagging it would train the reader to ignore the warning.
+        if self.invalid:
+            return True
+        return self.sentences > 0 and not self.cited and not self.is_refusal
 
     def summary(self) -> str:
+        if self.is_refusal and not self.cited:
+            return "Answer declines to assert anything; nothing to cite."
         if self.invalid:
             numbers = ", ".join(f"[{n}]" for n in self.invalid)
             return f"Answer cites {numbers}, which do not exist among the sources."
@@ -80,4 +92,5 @@ def validate(answer: str, source_count: int) -> CitationReport:
         unused=unused,
         sentences=len(sentences),
         sentences_with_citation=with_citation,
+        is_refusal=guardrails.is_refusal(answer),
     )

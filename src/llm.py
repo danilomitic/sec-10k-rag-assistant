@@ -11,10 +11,12 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 from . import config
+from .errors import ConfigurationError, ProviderError, ProviderTimeoutError
 
-
-class LLMError(RuntimeError):
-    """Raised with an actionable message when a provider is unusable."""
+# Kept as the name the rest of the code raises and catches; it is the provider
+# layer's own error type, and it sits inside the shared taxonomy so the API can
+# map it to a status code without knowing which provider was in use.
+LLMError = ProviderError
 
 
 def _complete_ollama(prompt: str, system: str) -> str:
@@ -42,11 +44,23 @@ def _complete_ollama(prompt: str, system: str) -> str:
             },
             timeout=300,  # an 8B model on CPU is not fast
         )
+    except requests.exceptions.Timeout as exc:
+        raise ProviderTimeoutError(
+            f"Ollama did not respond within the timeout: {exc}",
+            user_message=(
+                "The local model took too long to respond. On CPU an answer "
+                "can take a couple of minutes; try a shorter question or a "
+                "hosted provider."
+            ),
+        ) from exc
     except requests.exceptions.ConnectionError as exc:
-        raise LLMError(
-            f"Could not reach Ollama at {config.OLLAMA_HOST}. Is it running? "
-            "Start it, then check the model is installed: "
-            f"`ollama pull {config.OLLAMA_MODEL}`"
+        raise ProviderError(
+            f"could not reach Ollama at {config.OLLAMA_HOST}: {exc}",
+            user_message=(
+                f"Could not reach Ollama at {config.OLLAMA_HOST}. Is it running? "
+                f"Start it, then check the model is installed: "
+                f"ollama pull {config.OLLAMA_MODEL}"
+            ),
         ) from exc
 
     if response.status_code == 404:
@@ -60,7 +74,10 @@ def _complete_ollama(prompt: str, system: str) -> str:
 
 def _complete_claude(prompt: str, system: str) -> str:
     if not config.ANTHROPIC_API_KEY:
-        raise LLMError("ANTHROPIC_API_KEY is not set in .env.")
+        raise ConfigurationError(
+            "ANTHROPIC_API_KEY is not set",
+            user_message="The Claude provider is selected but no API key is configured.",
+        )
 
     try:
         import anthropic
@@ -80,7 +97,10 @@ def _complete_claude(prompt: str, system: str) -> str:
 
 def _complete_openai(prompt: str, system: str) -> str:
     if not config.OPENAI_API_KEY:
-        raise LLMError("OPENAI_API_KEY is not set in .env.")
+        raise ConfigurationError(
+            "OPENAI_API_KEY is not set",
+            user_message="The OpenAI provider is selected but no API key is configured.",
+        )
 
     try:
         from openai import OpenAI
@@ -124,9 +144,12 @@ def _stream_ollama(prompt: str, system: str) -> Iterator[str]:
             stream=True,
             timeout=300,
         )
+    except requests.exceptions.Timeout as exc:
+        raise ProviderTimeoutError(f"Ollama timed out while streaming: {exc}") from exc
     except requests.exceptions.ConnectionError as exc:
-        raise LLMError(
-            f"Could not reach Ollama at {config.OLLAMA_HOST}. Is it running?"
+        raise ProviderError(
+            f"could not reach Ollama at {config.OLLAMA_HOST}: {exc}",
+            user_message=f"Could not reach Ollama at {config.OLLAMA_HOST}. Is it running?",
         ) from exc
 
     response.raise_for_status()
@@ -144,7 +167,10 @@ def _stream_ollama(prompt: str, system: str) -> Iterator[str]:
 
 def _stream_claude(prompt: str, system: str) -> Iterator[str]:
     if not config.ANTHROPIC_API_KEY:
-        raise LLMError("ANTHROPIC_API_KEY is not set in .env.")
+        raise ConfigurationError(
+            "ANTHROPIC_API_KEY is not set",
+            user_message="The Claude provider is selected but no API key is configured.",
+        )
 
     import anthropic
 
@@ -161,7 +187,10 @@ def _stream_claude(prompt: str, system: str) -> Iterator[str]:
 
 def _stream_openai(prompt: str, system: str) -> Iterator[str]:
     if not config.OPENAI_API_KEY:
-        raise LLMError("OPENAI_API_KEY is not set in .env.")
+        raise ConfigurationError(
+            "OPENAI_API_KEY is not set",
+            user_message="The OpenAI provider is selected but no API key is configured.",
+        )
 
     from openai import OpenAI
 

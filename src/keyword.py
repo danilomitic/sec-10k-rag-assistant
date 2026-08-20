@@ -103,7 +103,7 @@ def get_index() -> KeywordIndex:
     """Build the BM25 index once per process and reuse it."""
     global _index
     if _index is None:
-        collection = vectorstore.get_collection()
+        collection = vectorstore.require_collection()
         data = collection.get(include=["documents", "metadatas"])
 
         records = [

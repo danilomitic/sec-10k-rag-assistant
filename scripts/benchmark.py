@@ -81,7 +81,7 @@ def main() -> int:
 
     for label, question in QUESTIONS:
         timings = measure_retrieval(question, args.repeat)
-        inner = retrieval.last_timings
+        inner = retrieval.get_timings()
 
         def median(stage: str, source: dict) -> float:
             values = source.get(stage)

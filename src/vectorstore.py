@@ -16,6 +16,7 @@ from chromadb.config import Settings
 
 from . import config
 from .chunking import Chunk
+from .errors import IndexUnavailableError
 
 _model = None
 
@@ -52,6 +53,27 @@ def get_client() -> chromadb.ClientAPI:
         path=str(config.CHROMA_DIR),
         settings=Settings(anonymized_telemetry=False),
     )
+
+
+def require_collection() -> chromadb.Collection:
+    """The collection, or a typed error explaining how to create it.
+
+    Chroma's own exception for a missing store is not something to show a user,
+    and "the index has not been built" is by far the most likely reason a fresh
+    clone fails. It deserves its own message rather than a stack trace.
+    """
+    try:
+        collection = get_collection()
+        count = collection.count()
+    except IndexUnavailableError:
+        raise
+    except Exception as exc:
+        raise IndexUnavailableError(f"could not open the vector store: {exc}") from exc
+
+    if count == 0:
+        raise IndexUnavailableError("the vector store is empty")
+
+    return collection
 
 
 def get_collection(reset: bool = False) -> chromadb.Collection:

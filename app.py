@@ -10,7 +10,8 @@ import time
 import pandas as pd
 import streamlit as st
 
-from src import config, financials, llm, rag, retrieval, vectorstore
+from src import config, financials, llm, rag, vectorstore
+from src.errors import NoEvidenceError, RAGError
 
 st.set_page_config(page_title="10-K RAG Assistant", page_icon="📊", layout="wide")
 
@@ -19,6 +20,13 @@ EXAMPLE_QUESTIONS = [
     "Compare how AMD and Intel describe competition in their risk factors.",
     "Compare revenue and profitability across all four companies.",
 ]
+
+# Shown when an answer claims a filing does *not* say something.
+ABSENCE_WARNING = (
+    "This answer states that something is **absent** from a filing. The system reads "
+    "a handful of excerpts rather than the whole document, so read it as \"not found "
+    "in what was retrieved\" rather than as proof of absence."
+)
 
 MATCH_LABELS = {
     "semantic": "meaning match",
@@ -90,6 +98,11 @@ def render_answer(answer: rag.Answer) -> None:
         bits.append(f"searched as: *{answer.search_question}*")
     st.caption(" · ".join(bits))
 
+    if answer.warnings:
+        st.warning(ABSENCE_WARNING)
+        for claim in answer.warnings:
+            st.caption(f"> {claim}")
+
     report = answer.citation_report
     if report:
         if report.has_problems:
@@ -159,26 +172,39 @@ def handle(question: str, provider: str) -> None:
                     history=st.session_state.history[:-1],
                     provider=provider,
                 )
-            except Exception as exc:
-                st.error(f"Retrieval failed: {exc}")
+            except RAGError as exc:
+                # A known failure mode: show what it means, not a traceback.
+                st.error(exc.user_message)
                 return
-
-        if not prepared.chunks:
-            st.error(rag.EMPTY_INDEX_MESSAGE)
-            return
+            except Exception as exc:  # noqa: BLE001 - last line of defence
+                st.error("Something went wrong while searching. See the logs.")
+                st.caption(f"`{type(exc).__name__}`")
+                return
 
         if prepared.was_rewritten:
             st.caption(f"Follow-up understood as: *{prepared.search_question}*")
 
-        if prepared.chunks[0].match == "structured data":
+        if prepared.chunks and prepared.chunks[0].match == "structured data":
             render_financial_view(prepared.chunks)
 
         started = time.perf_counter()
         try:
             text = st.write_stream(rag.stream(prepared, provider=provider))
-        except llm.LLMError as exc:
-            st.error(str(exc))
-            rag.record_query(prepared, rag.Answer(question=question, answer=""), error=str(exc))
+        except NoEvidenceError as exc:
+            # Not an error the user caused, and not a failure of the system:
+            # it is the honest outcome when nothing relevant was retrieved.
+            st.info(exc.user_message)
+            rag.record_query(
+                prepared,
+                rag.Answer(question=question, answer=""),
+                error="insufficient evidence",
+            )
+            return
+        except RAGError as exc:
+            st.error(exc.user_message)
+            rag.record_query(
+                prepared, rag.Answer(question=question, answer=""), error=str(exc)
+            )
             return
         llm_ms = (time.perf_counter() - started) * 1000
 

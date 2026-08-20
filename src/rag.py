@@ -11,7 +11,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from . import citations, conversation, llm, retrieval, telemetry
+from . import citations, conversation, guardrails, llm, retrieval, telemetry
+from .errors import NoEvidenceError
 from .retrieval import RetrievedChunk
 
 SYSTEM_PROMPT = """You are a financial research assistant. You answer questions \
@@ -59,6 +60,11 @@ class Plan:
     def was_rewritten(self) -> bool:
         return self.search_question != self.question
 
+    @property
+    def sufficient(self) -> bool:
+        """Whether there is enough evidence to justify calling the model."""
+        return guardrails.has_sufficient_evidence(self.chunks)
+
 
 @dataclass
 class Answer:
@@ -71,6 +77,9 @@ class Answer:
     provider: str = ""
     citation_report: citations.CitationReport | None = None
     search_question: str = ""
+    # Claims of absence ("Intel does not mention X"), which the system reads a
+    # few excerpts to make and is therefore not entitled to assert confidently.
+    warnings: list[str] = field(default_factory=list)
 
     @property
     def companies_cited(self) -> list[str]:
@@ -99,7 +108,11 @@ def plan(
     history: list[dict] | None = None,
     provider: str | None = None,
 ) -> Plan:
-    """Rewrite a follow-up if needed, retrieve, and build the prompt."""
+    """Rewrite a follow-up if needed, retrieve, and build the prompt.
+
+    Raises InvalidQuestionError for input that should not reach a model at all.
+    """
+    question = guardrails.validate_question(question)
     watch = telemetry.Stopwatch()
 
     with watch.stage("rewrite"):
@@ -110,11 +123,10 @@ def plan(
 
     # Reranking happens inside retrieval; surface it as its own stage so the
     # latency table can show what it costs rather than hiding it in the total.
-    if "rerank" in retrieval.last_timings:
-        watch.record("rerank", retrieval.last_timings["rerank"])
-        watch.laps["retrieval"] = round(
-            watch.laps["retrieval"] - retrieval.last_timings["rerank"], 1
-        )
+    inner = retrieval.get_timings()
+    if "rerank" in inner:
+        watch.record("rerank", inner["rerank"])
+        watch.laps["retrieval"] = round(watch.laps["retrieval"] - inner["rerank"], 1)
 
     return Plan(
         question=question,
@@ -126,10 +138,25 @@ def plan(
     )
 
 
-EMPTY_INDEX_MESSAGE = (
-    "Nothing was found in the indexed filings. Has the index been built? "
-    "Run: python -m scripts.build_index"
+INSUFFICIENT_EVIDENCE_MESSAGE = (
+    "I could not find passages in these filings that address that question, "
+    "so there is nothing to base an answer on. Try naming a company, or asking "
+    "about business, risk factors or results - the sections that are indexed."
 )
+
+
+def require_evidence(plan: Plan) -> None:
+    """Refuse to generate when retrieval came back with nothing usable.
+
+    This is the difference between a system that says "I do not know" and one
+    that writes a fluent paragraph out of four irrelevant excerpts. The model is
+    never given the chance to do the second.
+    """
+    if not plan.sufficient:
+        raise NoEvidenceError(
+            f"no chunk cleared the evidence threshold for: {plan.search_question!r}",
+            user_message=INSUFFICIENT_EVIDENCE_MESSAGE,
+        )
 
 
 def finalize(
@@ -147,6 +174,7 @@ def finalize(
         provider=llm.describe(provider),
         citation_report=citations.validate(text, len(plan.chunks)),
         search_question=plan.search_question,
+        warnings=guardrails.negative_claims(text),
     )
 
     if llm_ms is not None:
@@ -177,6 +205,7 @@ def record_query(plan: Plan, answer: Answer, error: str | None = None) -> None:
             "citations_invalid": len(report.invalid) if report else 0,
             "citation_problem": bool(report and report.has_problems),
             "citation_coverage": round(report.coverage, 3) if report else 0.0,
+            "negative_claims": len(answer.warnings),
             "error": error,
         }
     )
@@ -184,6 +213,7 @@ def record_query(plan: Plan, answer: Answer, error: str | None = None) -> None:
 
 def stream(plan: Plan, provider: str | None = None):
     """Yield the answer piece by piece for a prepared plan."""
+    require_evidence(plan)
     return llm.stream(prompt=plan.prompt, system=SYSTEM_PROMPT, provider=provider)
 
 
@@ -194,15 +224,7 @@ def ask(
 ) -> Answer:
     """Answer `question` from the indexed filings, waiting for the full text."""
     prepared = plan(question, history=history, provider=provider)
-
-    if not prepared.chunks:
-        return Answer(
-            question=question,
-            answer=EMPTY_INDEX_MESSAGE,
-            strategy=prepared.strategy,
-            provider=llm.describe(provider),
-            search_question=prepared.search_question,
-        )
+    require_evidence(prepared)
 
     watch = telemetry.Stopwatch()
     with watch.stage("llm"):

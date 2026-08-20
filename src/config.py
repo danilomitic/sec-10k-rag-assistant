@@ -99,6 +99,26 @@ RERANK_POOL = int(os.getenv("RERANK_POOL", "8"))
 # because the context of several companies has to fit in one prompt.
 TOP_K_PER_COMPANY = 4
 
+# Below this similarity, retrieved text is treated as unrelated to the question
+# rather than as weak evidence. Handing a model a context of near-misses and
+# asking it to answer is how confident, invented answers are produced, so the
+# system refuses instead. 0.25 sits well under the ~0.45 seen for genuine but
+# loose matches in the evaluation set.
+MIN_EVIDENCE_SCORE = float(os.getenv("MIN_EVIDENCE_SCORE", "0.25"))
+
+# --------------------------------------------------------------------------
+# Input limits
+# --------------------------------------------------------------------------
+# A question is a sentence. Anything much longer is either a mistake or an
+# attempt to smuggle instructions into the prompt, and both are better refused
+# than embedded.
+MAX_QUESTION_CHARS = int(os.getenv("MAX_QUESTION_CHARS", "500"))
+
+# How many previous turns of conversation are considered when rewriting a
+# follow-up. Bounded so a long session cannot grow the rewrite prompt without
+# limit.
+MAX_HISTORY_TURNS = int(os.getenv("MAX_HISTORY_TURNS", "6"))
+
 # --------------------------------------------------------------------------
 # LLM
 # --------------------------------------------------------------------------

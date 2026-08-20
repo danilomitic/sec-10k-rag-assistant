@@ -148,17 +148,40 @@ def fetch_all(tickers: list[str] | None = None, force: bool = False) -> dict[str
         json.dumps({t: asdict(d) for t, d in results.items()}, indent=2),
         encoding="utf-8",
     )
+
+    global _cache
+    _cache = results  # keep the in-process cache consistent with the file
     return results
 
 
+_cache: dict[str, CompanyFinancials] | None = None
+
+
 def load() -> dict[str, CompanyFinancials]:
-    """Read cached financials. Returns {} when they have not been fetched."""
+    """Read cached financials. Returns {} when they have not been fetched.
+
+    Parsed once per process. This is called on the routing path of every single
+    query, so re-reading and re-parsing the file each time was pure waste.
+    """
+    global _cache
+    if _cache is not None:
+        return _cache
+
     path = config.RAW_DIR / "financials.json"
     if not path.exists():
-        return {}
+        _cache = {}
+        return _cache
 
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    return {ticker: CompanyFinancials(**data) for ticker, data in raw.items()}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        # Corrupt or unreadable financials should disable the numeric path,
+        # not take down text questions with it.
+        _cache = {}
+        return _cache
+
+    _cache = {ticker: CompanyFinancials(**data) for ticker, data in raw.items()}
+    return _cache
 
 
 def as_excerpts(tickers: list[str]) -> list[dict]:
