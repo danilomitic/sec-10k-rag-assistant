@@ -1,209 +1,265 @@
 # 10-K Research Assistant
 
 [![CI](https://github.com/danilomitic16210-design/portfoliorag/actions/workflows/ci.yml/badge.svg)](https://github.com/danilomitic16210-design/portfoliorag/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.12-blue)
+![Tests](https://img.shields.io/badge/tests-94%20passing-brightgreen)
+![Evaluation](https://img.shields.io/badge/retrieval%20evidence-97%25-brightgreen)
 
-A retrieval-augmented generation (RAG) system that answers plain-English questions
-about the annual reports of four US semiconductor companies — **NVIDIA, AMD, Intel
-and Qualcomm** — and cites the filing and section every claim came from.
+**Ask questions across the annual reports of NVIDIA, AMD, Intel and Qualcomm,
+and get an answer that cites the filing and section it came from — or an honest
+refusal when the filings do not contain one.**
 
-- **Narrative questions** — risks, strategy, competition — are answered from the
-  filing text, with every claim cited back to a company and a section.
-- **Numeric questions** are answered from SEC's structured XBRL data instead,
-  where the figures are exact and every comparison is computed in code.
-- **Follow-up questions** work: "and what about AMD?" is rewritten into a
-  standalone question before retrieval runs.
-- **Citations are checked** after generation, so a fabricated `[7]` is caught
-  rather than trusted.
-
-It handles both single-company questions and cross-company comparisons:
-
-> **"Compare how AMD and Intel describe competition in their risk factors."**
->
-> AMD's risk factors state that competitors such as Intel and NVIDIA "use their
-> market position and financial resources to market and price their products
-> aggressively" [2]... Intel notes that competitors utilise competing computing
-> architectures such as ARM, which "produce beneficial network effects" [5]...
->
-> *Sources: AMD 10-K (2026), Item 1A · Intel 10-K (2026), Item 1A*
+Narrative questions are answered from the filing text. Numeric questions are
+answered from SEC's structured XBRL data, where the figures are exact and every
+comparison is computed in code rather than by a language model. Every answer's
+citations are checked before it is returned.
 
 ![The Streamlit interface, showing an answer with its cited source excerpts](docs/screenshot.png)
 
+```
+Q: "Compare how AMD and Intel describe competition in their risk factors."
+
+AMD's risk factors state that competitors such as Intel and NVIDIA "use their
+market position and financial resources to market and price their products
+aggressively" [2]. Intel notes that competitors utilise competing computing
+architectures such as ARM, which "produce beneficial network effects" [5]...
+
+Retrieval: per-company (AMD, INTC, Item 1A) · 4 of 5 sources cited · 100% of
+sentences carry a citation
+```
+
+| | |
+|---|---|
+| **Stack** | Python 3.12 · FastAPI · Streamlit · ChromaDB · sentence-transformers · BM25 · cross-encoder reranking · Ollama / Claude / OpenAI · Docker · GitHub Actions |
+| **Run it** | `docker compose up` — see [Quick start](#quick-start) |
+| **API** | `POST /ask`, `POST /search`, `GET /companies`, `GET /health`, `GET /metrics` — OpenAPI docs at `/docs` |
+| **Measured** | 63-case evaluation, 94 tests, latency budget per stage — see [Does it work?](#does-it-work-measured-not-asserted) |
+
 ---
 
-## Why this project
+## The problem this solves
 
-A 10-K is the annual report every US public company must file with the SEC. The
-sections that matter to a human reader — what the business does, what management
-thinks could go wrong, how they explain the year's results — run to a hundred
-pages of dense prose per company. Reading four of them side by side to answer one
-question is a genuinely tedious task, and a genuinely good fit for retrieval.
+Ask a naive RAG system *"compare how AMD and Intel describe competition"* and it
+embeds the question, takes the five nearest chunks, and answers. The failure is
+subtle and invisible: **nothing guarantees those five chunks come from both
+companies.**
 
-**Why these four companies.** They compete in the same industry, so their filings
-discuss the same markets, the same supply chain, and largely the same risks —
-export controls, foundry dependence, customer concentration, AI demand. That makes
-comparison meaningful. Comparing a chipmaker to a bank would produce contrasts
-that are real but uninformative.
+In testing, one such question returned four Qualcomm chunks and one Intel chunk,
+and the model dutifully concluded that only Qualcomm flags that risk. The answer
+was fluent, correctly formatted, properly cited — and wrong.
 
-**Why comparison specifically.** Single-document RAG is a solved tutorial problem.
-Multi-document comparison is where naive implementations quietly break, and fixing
-that is the engineering content of this project — see
-[The problem this project actually solves](#the-problem-this-project-actually-solves).
+That is the failure mode this project is built around. Everything else follows
+from taking it seriously:
+
+| The failure | What it looks like | What was built |
+|---|---|---|
+| One company crowds out another | A confident comparison of a company with itself | **Query routing**: one filtered search per company, so every company reaches the context |
+| Meaning-only search misses exact terms | "Which companies mention cybersecurity?" surfaces one of four | **Hybrid retrieval**: BM25 fused with embeddings via Reciprocal Rank Fusion |
+| A model reads a number out of a flattened table | `(0.5) (18,756) (35.3) $ 1,689` becomes a confident, wrong figure | **Structured path**: numbers come from XBRL, arithmetic is done in code |
+| Weak evidence still gets an answer | An invented connection between four irrelevant excerpts | **Evidence floor**: refuses instead of generating, calibrated on the evaluation set |
+| The model cites `[7]` when six sources exist | An authoritative-looking fabrication | **Citation checking** after every answer |
+| A claim that a filing *omits* something | "Intel does not mention tariffs" — from four excerpts | **Absence warnings** surfaced to the reader |
+
+---
+
+## Quick start
+
+### With Docker (nothing else installed)
+
+```bash
+git clone https://github.com/danilomitic16210-design/portfoliorag.git
+cd portfoliorag
+docker compose up
+```
+
+Brings up Ollama, pulls the model, builds the index from the committed filings,
+then starts the API on `:8000` and the UI on `:8501`. The first run downloads
+about 9 GB of model weights; later runs reuse them from a volume.
+
+### Locally
+
+```bash
+python -m venv venv && venv\Scripts\activate      # macOS/Linux: source venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+python -m scripts.build_index
+```
+
+```bash
+streamlit run app.py                              # the UI
+uvicorn api.main:app --reload                     # the API, docs at /docs
+python -m scripts.ask "What risks does NVIDIA cite about export controls?"
+```
+
+The filings are committed as extracted text, so building the index needs no SEC
+credentials and no network access to EDGAR — only the embedding model download.
+
+### Choosing a model
+
+Retrieval is always local and free; only the final wording uses an LLM.
+
+| `LLM_PROVIDER` | Cost | Notes |
+|---|---|---|
+| `ollama` *(default)* | Free | Runs out of the box with no API key. Measured at 99–150 s per answer on a laptop CPU |
+| `claude` | Cents | Better on multi-company comparison. Needs `ANTHROPIC_API_KEY` |
+| `openai` | Cents | Needs `OPENAI_API_KEY` |
 
 ---
 
 ## Architecture
 
 ```mermaid
-flowchart TD
-    A[SEC EDGAR] -->|edgartools| B[ingest.py<br/>download + section extraction]
-    B --> C[data/raw/*.json<br/>Item 1, 1A, 7 as plain text]
-    C --> D[chunking.py<br/>recursive split, 1500 chars, 150 overlap]
-    D --> E[vectorstore.py<br/>all-MiniLM-L6-v2 embeddings]
-    E --> F[(ChromaDB<br/>747 chunks)]
-    D --> K[keyword.py<br/>BM25 index]
+flowchart TB
+    subgraph ingest["Ingestion — offline, run once"]
+        EDGAR[SEC EDGAR] -->|edgartools| ING[ingest.py<br/>section extraction<br/>+ quality checks]
+        ING --> RAW[(data/raw/*.json<br/>Item 1, 1A, 7)]
+        RAW --> CHUNK[chunking.py<br/>1500 chars, 150 overlap]
+        CHUNK --> EMB[vectorstore.py<br/>all-MiniLM-L6-v2]
+        CHUNK --> BM[keyword.py<br/>BM25 index]
+        EMB --> CHROMA[(ChromaDB<br/>747 chunks)]
+        XBRL[SEC XBRL] -->|edgartools| FIN[financials.py<br/>figures · margins · rankings]
+        FIN --> FINJSON[(data/raw/financials.json)]
+    end
 
-    X[SEC XBRL] -->|edgartools| FIN[financials.py<br/>figures, margins, rankings]
+    subgraph serve["Serving — per request"]
+        Q[Question] --> GUARD[guardrails.py<br/>validate · length · scope]
+        GUARD --> CONV[conversation.py<br/>rewrite follow-ups]
+        CONV --> ROUTE{retrieval.py<br/>route}
 
-    Q[User question] --> CV[conversation.py<br/>rewrite follow-ups]
-    CV --> R[retrieval.py<br/>route the query]
+        ROUTE -->|numeric| FINJSON
+        ROUTE -->|1 company| S1[filtered search]
+        ROUTE -->|2+ / comparative| S2[one search per company]
+        ROUTE -->|none named| S3[global search]
 
-    R -->|asks for figures| FIN
-    R -->|names 1 company| S1[filtered search]
-    R -->|names 2+ / comparative| S2[one search per company]
-    R -->|no company named| S3[global search]
-    S1 --> H[hybrid search]
-    S2 --> H
-    S3 --> H
-    H --> F
-    H --> K
-    F --> RRF[Reciprocal Rank Fusion]
-    K --> RRF
-    RRF --> RR[rerank.py<br/>cross-encoder]
+        S1 & S2 & S3 --> HYB[hybrid search]
+        HYB --> CHROMA
+        HYB --> BM
+        CHROMA & BM --> RRF[Reciprocal Rank Fusion]
+        RRF --> RR[rerank.py<br/>cross-encoder]
+        RR --> EV{enough evidence?}
+        EV -->|no| REFUSE[refuse — no answer invented]
+        EV -->|yes| PROMPT[rag.py<br/>numbered excerpts + grounding prompt]
+        FINJSON --> PROMPT
+        PROMPT --> LLM[llm.py<br/>Ollama / Claude / OpenAI]
+        LLM --> CITE[citations.py<br/>check every marker]
+        CITE --> ANS[Answer + sources + warnings]
+    end
 
-    RR --> P[rag.py<br/>numbered excerpts + grounding prompt]
-    FIN --> P
-    P --> L[llm.py<br/>Ollama / Claude / OpenAI<br/>streamed]
-    L --> CH[citations.py<br/>check every marker]
-    CH --> UI[app.py — Streamlit chat]
-    RR -.-> UI
-    FIN -.->|table + chart| UI
+    subgraph surfaces["Interfaces"]
+        ANS --> API[api/ — FastAPI<br/>ask · search · companies · health · metrics]
+        ANS --> UI[app.py — Streamlit chat]
+        ANS --> TEL[telemetry.py<br/>per-stage timings, routing, citations]
+        TEL --> METRICS[pages/1_Metrics.py]
+    end
 ```
 
-Retrieval runs entirely locally and free. The language model is only used to word
-the final answer, which is why it is a swappable detail rather than a dependency
-running through the codebase.
+Retrieval runs entirely locally. The language model only words the final answer,
+which is why the provider is one line of configuration rather than a dependency
+threaded through the codebase.
 
 ---
 
-## The problem this project actually solves
+## How it works
 
-Ask a naive RAG system *"compare how AMD and Intel describe competition"* and it
-embeds the question, takes the five nearest chunks, and answers. The failure is
-subtle: **nothing guarantees those five chunks come from both companies.** In
-testing, one such question returned four Qualcomm chunks and one Intel chunk, and
-the model dutifully concluded that only Qualcomm flags that risk — fluent,
-well-cited, and wrong.
-
-The fix is to route the query before searching:
+### Routing decides where to search
 
 | The question | Strategy | Why |
 |---|---|---|
-| Names one company | Filter by that company | Avoids other filings crowding out the answer |
-| Names two or more | **One filtered search per company**, merged | Guarantees every company reaches the context |
-| Comparative but names none <br/>*("which of these companies…")* | One search per company, all four | Same guarantee, inferred from phrasing |
-| Names none, not comparative | Global search | Nothing to constrain |
+| Names one company | Filter to it | Other filings cannot crowd out the answer |
+| Names two or more | **One filtered search per company**, merged | Every company is guaranteed to reach the context |
+| Comparative, names none <br/>*("which of these companies…")* | One search per company, all four | Same guarantee, inferred from phrasing |
+| Asks for figures | Structured XBRL path | Exact numbers, no extraction from prose |
+| Names an unindexed company | Refused | Broadcom's view cannot be answered from Qualcomm's filing |
+| Otherwise | Global search | Nothing to constrain |
 
-Questions are also routed by section: *"risk factors"* restricts the search to
-Item 1A, so a question about competition **as a risk** is not answered from the
-Business section, which describes competition in marketing terms.
+Sections are routed too: *"risk factors"* restricts the search to Item 1A, so a
+question about competition **as a risk** is not answered from the Business
+section, which describes competition in marketing terms.
 
-Routing decisions are covered by tests that need neither the vector store nor an
-LLM — [`tests/test_retrieval_routing.py`](tests/test_retrieval_routing.py). They
-have already earned their keep: the phrasing *"which of these **companies**"* was
-being routed to a global search because the rule only matched the singular
-"which company".
+### Retrieval is hybrid
 
-```bash
-python -m tests.test_retrieval_routing
-```
-
-### Retrieval is hybrid, because meaning alone was not enough
-
-Routing decides *where* to search. It says nothing about whether the right text
-comes back — and measurement showed that it often did not.
-
-Embeddings match on meaning, which is what makes them good at paraphrase and
-bad at specific terms. Ask about cybersecurity and every risk-factor chunk looks
-vaguely relevant, so the one chunk containing the word gets crowded out.
-BM25 keyword search fails the opposite way. Results from both are combined with
-**Reciprocal Rank Fusion**, which ranks by position rather than score — a cosine
-similarity of 0.52 and a BM25 score of 8.3 are not comparable quantities, and
-any attempt to normalise them would be arbitrary.
+Embeddings match on meaning, which makes them good at paraphrase and bad at
+specific terms: ask about cybersecurity and every risk-factor chunk looks
+vaguely relevant, so the one containing the word gets crowded out. BM25 fails
+the opposite way. The two rankings are fused with **Reciprocal Rank Fusion**,
+which combines by position rather than score — a cosine similarity of 0.52 and a
+BM25 score of 8.3 are not comparable quantities, and normalising them would be
+arbitrary.
 
 One detail mattered more than the algorithm: **company names and question words
 are stripped from the keyword query.** The search is already filtered to a
-company, so leaving "AMD" in the query only rewards the chunk that repeats the
-name most — which was a boilerplate forward-looking-statements paragraph,
-outranking all thirteen chunks that actually discussed third-party foundries.
+company, so leaving "AMD" in the query only rewards whichever chunk repeats the
+name most — which turned out to be a boilerplate forward-looking-statements
+paragraph that outranked all thirteen chunks actually discussing third-party
+foundries.
+
+### Numbers are computed, not generated
+
+The SEC publishes every filing twice: as the narrative document, and as tagged
+XBRL data. Numeric questions are routed to the second.
+
+Getting the figures right was the easy half. Handed NVIDIA's $215,938M and
+Intel's $52,853M side by side, `llama3.1:8b` wrote that Intel's was larger, and
+computed a difference of $7,569M where the answer is $8,569M. Ordering two
+numbers is arithmetic too.
+
+So none is left to the model. Margins, growth rates and the full cross-company
+ranking are calculated in `financials.py` and handed over already sorted, and
+the prompt forbids the model from calculating anything at all. It states figures
+and repeats an ordering that was decided in code.
+
+### The system refuses rather than invents
+
+If no retrieved passage clears the evidence floor, no answer is generated. The
+floor was **calibrated against the evaluation set**, not chosen: measuring both
+populations showed the lowest-scoring answerable question sits at −6.9 while an
+unanswerable one about tomorrow's weather scores −2.5. They overlap, so no
+threshold separates them cleanly — the floor is set at −8.0 to catch only text
+unrelated by any reading, and the rest is left to the model to decline, which is
+measured separately.
+
+Where a score cannot help, a deterministic rule can: a question naming a company
+that is not indexed is refused outright.
 
 ---
 
-## Does it actually work? Measured, not asserted
-
-An answer can be fluent, well-formatted and cite its sources while being wrong,
-because retrieval handed the model the wrong evidence. Reading answers cannot
-catch that at scale, so retrieval is evaluated directly:
+## Does it work? Measured, not asserted
 
 ```bash
-python -m scripts.evaluate
+python -m scripts.build_eval_set    # regenerates and re-verifies the dataset
+python -m scripts.evaluate          # retrieval quality, no LLM, under a minute
+python -m scripts.evaluate_answers  # answer quality, needs a model
 ```
 
-The ground truth was built in the honest order: twelve topics were searched for
-in the **raw filings** with regexes to establish which company genuinely
-discusses what, and only then were the questions written. Recording whatever the
-system returns as "correct" would measure nothing. No LLM is involved, so the
-evaluation runs in seconds and costs nothing.
+**The dataset is built in the honest order.** Thirty topics were located in the
+raw filings with regexes to establish which company genuinely discusses what;
+only then were the questions written. `build_eval_set.py` refuses to write a
+case whose claim does not hold, and CI regenerates it so a changed filing fails
+the build rather than silently grading against a stale fact.
+
+63 cases across nine categories: single-company, comparison, all-four,
+section-specific, numeric, follow-up, adversarial retrieval, out-of-scope
+refusals, and questions built on false premises.
+
+### Retrieval
 
 | Metric | Semantic only | Hybrid | **Hybrid + reranker** | What it means |
 |---|---|---|---|---|
-| Company coverage | 100% | 100% | **100%** | Every company that discusses the topic contributed at least one chunk |
-| Evidence found | 59% | 97% | **100%** | The retrieved chunks actually contain the wording in question |
-| Section accuracy | 73% | 85% | **89%** | Share of chunks from the expected section |
-| First evidence at rank | — | 1.43 | **1.38** | Where the supporting excerpt lands among that company's excerpts |
+| Company coverage | 100% | 100% | **100%** (72/72) | Every company that discusses the topic contributed a chunk |
+| Evidence found | 59% | 97% | **97%** (70/72) | The chunks actually contain the wording in question |
+| Section accuracy | 73% | 85% | **88%** | Share of chunks from the expected section |
+| First evidence at rank | — | 1.43 | **1.17** | Where support lands among a company's own excerpts |
+| Numeric routing | — | — | **9/9** | Reached XBRL *and* carried the exact tagged figure |
 
-**A caveat about that 100%: the evaluation is now saturated.** Twenty-nine
-expectations across twelve questions no longer discriminate between a good
-configuration and a slightly better one — the pool-size sweep below moves the
-score by one case in either direction, which is noise, not signal. Harder
-questions are needed before this number can be trusted to improve further, and
-that is a limitation of the measurement rather than a property of the system.
+The gap between the first two rows is the point of the project. Coverage proves
+*something* came back from each company; evidence proves the *right* thing did.
+Routing fixed coverage and left evidence at 59% — meaning that in four cases out
+of ten the model was composing an answer without the relevant text in front of
+it. Hybrid retrieval closed that gap.
 
-The gap between the first two rows is the point of the whole project. Coverage
-proves *something* came back from each company; evidence proves the *right*
-thing did. Query routing fixed coverage and left evidence at 59% — meaning that
-in four cases out of ten the model was composing an answer without the relevant
-text in front of it. Hybrid retrieval closed most of that gap.
+### Choosing parameters by measuring them
 
-Concretely, before the fix: all four companies warn about cybersecurity
-incidents, and retrieval surfaced the relevant text for exactly one of them. A
-question about it would have produced a confident, well-cited claim that three
-of them stay silent on the subject.
-
-One case out of twenty-nine still fails, and it is named in the evaluation
-output rather than rounded away.
-
-**The 97% is a lower bound, deliberately.** Evidence is checked with literal
-regexes, so a chunk that discusses the topic in different words counts as a
-miss. The one remaining failure — NVIDIA on cybersecurity — is exactly that: the
-retrieved excerpts are about attacks on its systems, but say "attacks" where the
-pattern expects "cybersecurity attack". Loosening the patterns would raise the
-score without improving the system, so they stay strict.
-
-### Choosing the chunk size by measuring it
-
-With an evaluation in place, chunk size stops being a guess. Each size was
-indexed and scored, and the prompt size for a worst-case four-company question
-was measured alongside it:
+Chunk size, indexed and scored at five values:
 
 | Chunk size | Chunks | Evidence | Section | Worst-case prompt |
 |---|---|---|---|---|
@@ -213,304 +269,285 @@ was measured alongside it:
 | 2,000 | 536 | 97% | 87% | ~6,400 tokens |
 | 2,500 | 426 | 100% | 86% | ~7,400 tokens |
 
-The obvious reading — "2,500 scores 100%, use that" — is wrong twice over, and
-noticing why is the useful part:
+"2,500 scores 100%, use that" is wrong twice over, and noticing why is the
+useful part. **The metric flatters large chunks** — a bigger chunk contains more
+text, so it satisfies the evidence check more often without retrieval having
+improved; a score rising monotonically with size is the signature of a
+measurement artifact. And **it leaves no room to answer**: at 2,500 the prompt
+alone reaches ~7,400 tokens, and the 1,000-token answer budget pushes it past
+the 8,192 context limit, so the excess is dropped silently.
 
-1. **The metric flatters large chunks.** Evidence asks whether the retrieved
-   text contains the topic's wording. A bigger chunk contains more text, so it
-   passes more often without retrieval having improved at all. The score rising
-   monotonically with size is the signature of a measurement artifact, not a
-   finding.
-2. **It does not leave room to answer.** Ollama's `num_ctx` covers the prompt
-   *and* the generation. At 2,500 the prompt alone reaches ~7,400 tokens; add
-   the 1,000-token answer budget and it exceeds the 8,192 limit, so the excess
-   is dropped silently — the exact failure this project already fixed once.
+Reranker shortlist size, swept the same way:
 
-1,500 is the largest size that scores well and still leaves comfortable
-headroom, so that is the default.
+| Shortlist | Evidence | Section | Reranking, four-company query |
+|---|---|---|---|
+| 6 | 97% | 87% | ~1.5 s |
+| **8** | **100%** | **89%** | **~2.0 s** |
+| 12 | 97% | 88% | ~3.5 s |
+| 20 | 97% | 88% | ~6.5 s |
 
-### What the reranker was worth, honestly
+Quality is flat across the range — the differences are one case in twenty-nine,
+which is noise. Latency is not: it more than triples. So 8, chosen because
+nothing above it scored better enough to pay for.
 
-A cross-encoder reads question and excerpt *together* rather than embedding
-each separately, and reordering the shortlist with one is the standard step
-after hybrid retrieval. Adding it moved section accuracy from 85% to 88% and
-nothing else — evidence stayed at 97%.
+### Where the reranker actually helps
 
-That is a small result, and the interesting part is why. "Is the supporting
-text present at all" had already saturated, so it could not show what
-reranking does. The metric that could is *where* the support lands: excerpt 1
-is read more carefully than excerpt 12. Measured that way the reranker moves
-the first supporting excerpt from rank 1.43 to 1.29 — more often the very
-first thing the model reads.
+Adding a cross-encoder moved section accuracy from 85% to 88% and left evidence
+unchanged. That is a small result, and the interesting part is why: "is the
+support present at all" had already saturated. The metric that can show
+reranking is *where* support lands, since excerpt 1 is read more carefully than
+excerpt 12 — measured that way it moves the first supporting excerpt from rank
+1.43 to 1.17.
 
-### The setting that actually mattered was the pool size
+It is kept because that is a real gain for two seconds, not because the
+technique is fashionable. `USE_RERANKER=false` reproduces the comparison.
 
-The reranker's shortlist size was set to 20 without thinking about it. Since
-the cross-encoder scores every pair, that number *is* the price of a query, and
-sweeping it changed the picture:
+### What the numbers do not cover
 
-| Shortlist | Evidence | Section | First evidence at rank | Reranking, four-company query |
-|---|---|---|---|---|
-| 6 | 97% | 87% | 1.25 | ~1.5 s |
-| **8** | **100%** | **89%** | **1.38** | **~2.0 s** |
-| 10 | 100% | 89% | 1.41 | ~2.4 s |
-| 12 | 97% | 88% | 1.32 | ~3.5 s |
-| 16 | 97% | 88% | 1.29 | ~4.6 s |
-| 20 | 97% | 88% | 1.29 | ~6.5 s |
+Stated plainly, because a measurement whose limits are hidden is worse than none:
 
-Quality is flat across that whole range — the differences are one case out of
-twenty-nine, which is noise on a suite this size. Latency is not flat: it more
-than triples. So 8 is the default, chosen because **nothing above it scored
-better enough to pay for**, and a four-company question got three seconds
-faster.
-
-The reranker is kept for the same kind of reason: a real if modest gain for
-about two seconds. `USE_RERANKER=false` and `RERANK_POOL` make both decisions
-reproducible rather than assertions.
-
-## What a query costs
-
-Measured on this machine, in milliseconds, with `python -m scripts.benchmark`:
-
-| Route | Semantic | Keyword | Rerank | Retrieval total |
-|---|---|---|---|---|
-| Single company | 38 | 1 | 537 | ~580 |
-| Two companies | 74 | 2 | 955 | ~1,030 |
-| All four | 143 | 6 | 1,960 | ~2,110 |
-| XBRL financials | — | — | — | ~1 |
-
-Two things worth reading off that table. **Reranking is 90% of retrieval** — the
-vector search that gets all the attention costs 143ms for a four-company query,
-the cross-encoder costs 1,960ms. And **the structured path is effectively free**,
-because it is a dictionary lookup rather than a search.
-
-All of it is dwarfed by generation. Measured end to end with
-`--with-llm`, `llama3.1:8b` on this CPU took 99-150 seconds per answer,
-varying with how long the answer is rather than how much was retrieved. That is
-roughly fifty times the entire retrieval budget, which is why streaming the
-answer matters more here than any retrieval optimisation. On a hosted model
-generation drops to seconds and retrieval becomes worth tuning again.
-
-## Watching it in production
-
-A demo cannot tell you what people ask, which route those questions take, or how
-often the answer failed its citation check. Every query therefore appends one
-JSON line to `data/logs/queries.jsonl` — routing decision, per-stage timings,
-prompt size, citation result, and any error — and the **Metrics page** in the app
-reads it back: median and p95 latency per stage, strategy distribution, prompt
-size over time, and the queries themselves.
-
-JSONL because it needs no service, survives restarts, and can be read with any
-tool. Logging is wrapped so that a failure to write can never take down an
-answer: observability must not break the thing it observes.
-
-p95 rather than mean, throughout, because a single cold model load skews an
-average badly and hides the case a user actually experiences.
-
-## Numbers are computed, not generated
-
-Figures do appear in the narrative text, and reading them out of it mostly
-works. It is also unnecessary: the SEC publishes every filing twice, once as
-the document and once as tagged XBRL data. Numeric questions are routed there
-instead, so the exact figure is looked up rather than extracted from a
-sentence — or worse, from a table flattened into `(0.5) (18,756) (35.3)`.
-
-Getting the figures right turned out to be the easy half. Handed NVIDIA's
-$215,938M and Intel's $52,853M side by side, `llama3.1:8b` wrote that Intel's
-was the larger, and computed a difference of $7,569M where the answer is
-$8,569M. Small models are unreliable at arithmetic, including the arithmetic
-of deciding which of two numbers is bigger.
-
-So none is left to the model. Margins, growth rates and the full cross-company
-ranking are calculated in `financials.py` and handed over already sorted, and
-the prompt forbids the model from computing anything at all: it states figures
-and repeats an ordering that was decided in code. The UI renders the same data
-as a table and chart, where the comparison is visual and cannot be
-paraphrased wrong.
-
-The routing is deliberately conservative — a question that names a section or
-mentions risk stays on the text path, because "what risks does NVIDIA cite
-about revenue concentration" contains the word revenue but wants the risk
-factors. Those cases are covered by tests.
-
-## Citations are checked, not trusted
-
-The prompt asks for a citation on every claim. Nothing makes that happen, so
-after generation every `[n]` is parsed and compared against the excerpts that
-were actually supplied. A citation pointing at a source that does not exist,
-or an answer that cites nothing at all, is flagged in the interface rather
-than left to look authoritative.
-
-This is deterministic and free — no judge model — and it catches the cheapest
-form of fabrication. It does not check that a cited excerpt genuinely supports
-the claim; that needs a second model and is listed below as future work.
-
-## What the filings themselves taught me
-
-Most of the real work was not the RAG pipeline — it was discovering that the
-source data lies. Each of these was found by reading the retrieved chunks rather
-than trusting the ingestion output:
-
-| Problem | What it looked like | Fix |
-|---|---|---|
-| **Amendments** | AMD's "latest 10-K" was a **10-K/A**, which restates only the amended items. It contained Item 7 and nothing else — no risk factors at all. | Filter to filings whose form is exactly `10-K` |
-| **Cross-reference index** | Intel satisfies Item 1 with a table pointing at page numbers — "Description of business Pages 3-24" — plus a page of director signatures. It is long enough to pass a length check. | Reject sections dense in `Item N.` / `Pages N` references |
-| **Exhibit tables** | Intel's Item 7 resolved to a glossary of abbreviations followed by pages of "Incorporated by Reference" rows. | Reject sections whose text sits mostly in short lines — every real section here scores ≥ 0.81 on that measure, the impostor scored 0.51 |
-| **Cross-references as false boundaries** | Intel's MD&A was cut to its first 3,000 characters because the phrase "Risk Factors" appeared mid-sentence and was read as the next heading. | Anchor heading patterns to the start of a line; real headings open one, references do not |
-| **Silent context truncation** | Ollama defaults to a 4,096-token context. A four-company comparison exceeds it, and the overflow is dropped without any error. | Raise `num_ctx` to 8,192 |
-
-The through-line: **every one of these failures produced a fluent, confident,
-well-formatted answer.** None raised an exception. That is what makes RAG on real
-documents harder than it looks, and why ingestion now warns loudly when a section
-cannot be extracted rather than quietly indexing less.
+- **Only 4 of 8 out-of-scope questions are refused before the model.** The rest
+  score too well to be caught by any threshold and depend on the model
+  declining, which is graded in the answer-level evaluation, not here.
+- **Judge scores are not measurements.** Faithfulness and relevance come from a
+  model that sees the same excerpts and shares the same blind spots. They are
+  reported separately from the deterministic checks for that reason.
+- **63 cases is a small set.** It is large enough to separate a broken
+  configuration from a working one, and too small to distinguish 97% from 99%.
 
 ---
 
-## Running it locally
+## What the filings themselves taught me
 
-**Requirements:** Python 3.12 (3.13 works; avoid 3.14+, where ML wheels lag) and
-[Ollama](https://ollama.com/download) if you want to run it for free.
+Most of the difficulty was not the pipeline. It was discovering that the source
+data lies — and every one of these produced a fluent, confident, wrong answer
+without raising a single exception:
 
-```bash
-git clone <your-repo-url>
-cd portfoliorag
-python -m venv venv
-venv\Scripts\activate          # Windows;  source venv/bin/activate on macOS/Linux
-pip install -r requirements.txt
-```
-
-Copy `.env.example` to `.env` and set your SEC identity — the SEC requires
-automated requests to identify themselves:
-
-```
-SEC_IDENTITY="Your Name your.email@example.com"
-```
-
-Download the filings and build the index (a few minutes; downloads an 80 MB
-embedding model on first run):
-
-```bash
-python -m scripts.build_index
-```
-
-Pull the local model, then ask something:
-
-```bash
-ollama pull llama3.1:8b
-```
-
-```bash
-python -m scripts.ask "What risks does NVIDIA cite about export controls to China?"
-```
-
-Or start the web interface, which also carries the Metrics page:
-
-```bash
-streamlit run app.py
-```
-
-To see where the time goes on your own machine:
-
-```bash
-python -m scripts.benchmark
-```
-
-### Choosing a model
-
-Retrieval is always local and free; only the final answer uses an LLM. Switch
-providers with one line in `.env`:
-
-| `LLM_PROVIDER` | Cost | Notes |
+| Problem | What it looked like | Fix |
 |---|---|---|
-| `ollama` *(default)* | Free | No API key needed, so the project runs out of the box. Measured at 99–150 s per answer on a laptop CPU |
-| `claude` | ~cents | Noticeably better on multi-company comparison. Needs `ANTHROPIC_API_KEY` |
-| `openai` | ~cents | Needs `OPENAI_API_KEY` |
+| **Amendments** | AMD's "latest 10-K" was a **10-K/A**, which restates only amended items. It contained Item 7 and nothing else — no risk factors at all | Filter to filings whose form is exactly `10-K` |
+| **Cross-reference index** | Intel satisfies Item 1 with a table pointing at page numbers — "Description of business Pages 3-24" — long enough to pass a length check | Reject sections dense in `Item N.` / `Pages N` references |
+| **Exhibit tables** | Intel's Item 7 resolved to a glossary followed by pages of "Incorporated by Reference" rows | Reject sections whose text sits mostly in short lines — every real section scores ≥ 0.81 on that measure, the impostor scored 0.51 |
+| **Cross-references as boundaries** | Intel's MD&A was cut to its first 3,000 characters because "Risk Factors" appeared mid-sentence and was read as the next heading | Anchor heading patterns to the start of a line |
+| **Silent context truncation** | Ollama defaults to 4,096 tokens; a four-company comparison exceeds it and the overflow is dropped without error | Raise `num_ctx` to 8,192, and measure the worst-case prompt |
 
-The Streamlit sidebar exposes the same choice, so answers from different models
-can be compared side by side.
+---
+
+## Performance
+
+Measured with `python -m scripts.benchmark`:
+
+| Route | Semantic | Keyword | Rerank | Retrieval total |
+|---|---|---|---|---|
+| Single company | 38 ms | 1 ms | 537 ms | ~580 ms |
+| Two companies | 74 ms | 2 ms | 955 ms | ~1,030 ms |
+| All four | 143 ms | 6 ms | 1,960 ms | ~2,110 ms |
+| XBRL financials | — | — | — | ~1 ms |
+
+Two things worth reading off that table. **Reranking is ~90% of retrieval** —
+the vector search that gets all the attention costs 143 ms on a four-company
+query, the cross-encoder costs 1,960 ms. And **the structured path is
+effectively free**, because it is a lookup rather than a search.
+
+All of it is dwarfed by generation: `llama3.1:8b` on this CPU took 99–150
+seconds per answer, roughly fifty times the entire retrieval budget. That is why
+streaming the answer matters more here than any retrieval optimisation, and why
+the reranker's two seconds are affordable. On a hosted model the balance
+inverts and retrieval becomes worth tuning again.
+
+Models are loaded during API startup rather than on first use: the cross-encoder
+alone takes about five seconds, which otherwise showed up as one inexplicably
+slow query while a load balancer was already sending traffic. First request went
+from 5.2 s to 1.0 s.
+
+---
+
+## Running it as a service
+
+The pipeline is reachable over HTTP, not only through Streamlit. The API layer
+validates input, calls `src/`, and turns results and errors into HTTP — it holds
+no retrieval logic, no prompt construction and no provider handling, so the API
+and the UI cannot drift into disagreeing about what the system does.
+
+```bash
+curl -s localhost:8000/health
+# {"status":"ok","index_chunks":747,"companies":4,"financials_loaded":true,...}
+
+curl -s -X POST localhost:8000/search \
+  -H 'content-type: application/json' \
+  -d '{"query":"export controls","top_k":3}'
+```
+
+`POST /search` returns retrieval without calling a model, which is how you
+inspect what the model *would* have been given — the first thing to look at when
+an answer seems wrong.
+
+### Errors are typed, and never leak
+
+Every failure has a class, a status code and a message safe to show a user. The
+detail goes to the log with a request ID; the client gets the message.
+
+| Failure | Status | What the caller sees |
+|---|---|---|
+| Empty or over-long question | 422 | What the limit is |
+| Nothing relevant retrieved | 404 | That the filings do not cover it |
+| Provider unreachable / timed out | 502 / 504 | To try again |
+| Index missing | 503 | That it needs building |
+| Rate limit exceeded | 429 | How long to wait |
+| Anything unanticipated | 500 | Nothing — logged in full, reported without detail |
+
+A test asserts that an exception containing a connection string never reaches
+the client.
+
+### Observability
+
+Every query appends one JSON line to `data/logs/queries.jsonl`: routing
+decision, per-stage timings, prompt size, citation result, absence warnings and
+any error. The **Metrics page** in the UI and `GET /metrics` read the same log,
+so the two never disagree.
+
+Median and p95 rather than mean throughout, because a single cold model load
+skews an average and hides the case a user actually experiences.
+
+### Security
+
+Reviewed as if it were going to production, without inventing an enterprise
+security programme for a portfolio project:
+
+- **Secrets** come from the environment, never from the repository or an image.
+  `.env` is git-ignored; only `.env.example` is committed.
+- **Input is bounded** — question length and history depth are capped, which is
+  also the simplest control against instructions being smuggled into a prompt
+  otherwise built from filings.
+- **Rate limiting** on the endpoints that call a model, since each one is CPU
+  time or money. In-process and per-client, with its limits documented rather
+  than overstated.
+- **The container runs as a non-root user**, and carries no build tools.
+- **Query text can be redacted** from the logs (`LOG_QUESTION_TEXT=false`): on a
+  public deployment those are other people's words, and the metrics do not need
+  them.
+- **No tool use, no code execution, no outbound calls** from retrieved content —
+  the model only writes text, so a malicious passage in a filing can mislead an
+  answer but cannot make the system act.
+
+---
+
+## Testing
+
+```bash
+pytest                       # 94 tests
+pytest tests/test_routing.py # the fast ones: no index, no model, 0.1s
+```
+
+Split by what they need, so a fresh clone gets a meaningful result rather than a
+wall of errors: routing, citations, guardrails and API contract tests need
+nothing; pipeline tests skip themselves when the index or a provider is absent.
+
+The failure paths are covered as carefully as the happy one: every error class
+maps to its status code, an unhandled exception returns 500 without leaking, a
+supplied request ID survives to the response, and the rate limiter throttles
+`/ask` but never `/health`.
+
+Writing them found a real bug — `has_sufficient_evidence` let a chunk the
+cross-encoder scored −8 pass on its embedding similarity alone.
+
+**CI** runs three jobs on every push: static checks (ruff, formatting, mypy),
+then tests plus a rebuild of the evaluation set and a retrieval gate at 90%
+evidence, then a Docker build that starts the image and checks it reports its
+own state correctly.
 
 ---
 
 ## Project structure
 
 ```
-src/
-  config.py        all tunable values - companies, chunk size, model names
-  ingest.py        SEC EDGAR download, section extraction, quality checks
-  chunking.py      recursive splitting with overlap, carries citation metadata
-  vectorstore.py   embeddings and ChromaDB
-  keyword.py       BM25 index for the keyword half of retrieval
-  rerank.py        cross-encoder reordering of the shortlist
-  retrieval.py     query routing - the core logic
-  financials.py    XBRL figures, margins and rankings, computed here
-  conversation.py  rewriting follow-up questions into standalone ones
-  citations.py     checking the [n] markers an answer claims
-  llm.py           provider-agnostic LLM wrapper, blocking and streaming
-  telemetry.py     per-query logging and the summaries the Metrics page shows
-  rag.py           pipeline and grounding prompt
-scripts/
-  build_index.py   one-off: download -> fetch financials -> chunk -> embed
-  ask.py           terminal Q&A, useful for testing without the UI
-  evaluate.py      retrieval quality against facts verified in the filings
-  benchmark.py     per-stage latency, the numbers in the table above
-tests/
-  test_retrieval_routing.py
-  test_citations.py
-app.py             Streamlit chat UI
-pages/
-  1_Metrics.py     operational view of the query log
+src/                  the pipeline, independent of any interface
+  config.py           every tunable value, with the measurement behind it
+  ingest.py           EDGAR download, section extraction, quality checks
+  chunking.py         recursive splitting with overlap
+  vectorstore.py      embeddings and ChromaDB
+  keyword.py          BM25 index
+  rerank.py           cross-encoder reordering
+  retrieval.py        query routing — the core logic
+  financials.py       XBRL figures, margins and rankings, computed here
+  conversation.py     rewriting follow-ups into standalone questions
+  guardrails.py       what is refused before the model, flagged after it
+  citations.py        checking the [n] markers an answer claims
+  errors.py           the error taxonomy, with status codes and safe messages
+  llm.py              provider-agnostic wrapper, blocking and streaming
+  telemetry.py        per-query logging and summaries
+  rag.py              the pipeline and the grounding prompt
+api/                  FastAPI service — validation, HTTP, nothing else
+scripts/              build_index · ask · evaluate · evaluate_answers ·
+                      build_eval_set · benchmark
+tests/                94 tests, split by what they require
+app.py, pages/        Streamlit chat and the metrics dashboard
+data/raw/             extracted filings and XBRL figures (committed)
+data/eval/            the verified evaluation dataset (committed)
 ```
 
 ---
 
 ## Known limitations
 
-Stated plainly, because a system whose failure modes are undocumented cannot be
-trusted:
-
+- **One filing per company.** XBRL covers three years of figures, but the
+  narrative is current-year only, so "how did NVIDIA's risks change since 2023"
+  cannot be answered.
 - **Fiscal years do not line up.** NVIDIA's FY2026 ended January 2026,
-  Qualcomm's FY2025 in September 2025. Comparisons of "the latest year" span
-  different months. Period end dates are always shown, but the caveat is real
-  and no amount of interface can remove it.
-- **Only five income-statement metrics.** Revenue, gross profit, operating
-  income, net income and R&D. Balance sheet and cash flow are not loaded, so
-  questions about debt, cash or capex fall back to the narrative text.
+  Qualcomm's FY2025 in September 2025. Period end dates are always shown, but
+  the caveat is real.
+- **Five income-statement metrics.** No balance sheet or cash flow, so questions
+  about debt, cash or capex fall back to the narrative text.
 - **The model may not do arithmetic**, by instruction, because it is bad at it.
-  Anything not precomputed — a three-way ratio, a figure per employee — will be
-  refused rather than calculated.
-- **Intel has no Item 1.** Intel's filing points at page numbers instead of
-  containing a Business section, and indexing that index would be worse than
-  omitting it. Questions about Intel's business fall back to Item 1A and Item 7.
-- **The evaluation passes completely, which is now a problem with the
-  evaluation.** Twenty-nine of twenty-nine expectations are met, so the suite
-  can no longer tell a good configuration from a better one — every
-  configuration in the pool-size sweep scores within one case of every other.
-  Harder questions are the next thing it needs.
-- **Retrieval can still miss.** Treat any claim that a company *does not*
-  mention something with suspicion: the model sees a handful of excerpts, not
-  the document, so that is a claim the system is not structurally able to make.
-- **One filing per company** — the most recent. The XBRL data covers three
-  years of figures, but the narrative sections are current-year only, so
-  "how did NVIDIA's stated risks change since 2023" cannot be answered.
-- **Follow-up rewriting costs a model call.** It only runs when a question
-  looks context-dependent, but when it does, that is an extra few seconds on
-  Ollama before retrieval even starts.
-- **English only.** The filings are in English, and questions in other languages
-  retrieve poorly.
-- **Local model quality.** `llama3.1:8b` over-summarises and, as above, cannot
-  be trusted with arithmetic. The same retrieval with Claude produces visibly
-  better comparisons.
+  Anything not precomputed is refused rather than calculated.
+- **Retrieval still misses.** Treat any claim that a company *does not* mention
+  something with suspicion — the system sees a handful of excerpts, not the
+  document, so that is a claim it is not structurally able to make. The UI says
+  so when an answer makes one.
+- **Local model quality.** `llama3.1:8b` over-summarises and cannot be trusted
+  with arithmetic. The same retrieval with Claude produces visibly better
+  comparisons.
+- **The evaluation is small.** 63 cases separate broken from working, not good
+  from slightly better.
+
+---
+
+## What this project does and does not demonstrate
+
+An honest audit. "Proven" means the skill is used in a way that would survive
+someone reading the code and asking why; a dependency in `requirements.txt`
+proves nothing.
+
+| Skill | Status | Where it is demonstrated |
+|---|---|---|
+| **Python** | Proven | ~3,300 lines across 15 modules, type-checked with mypy and clean under ruff. Structured so the pipeline has no idea an interface exists |
+| **RAG** | Proven | The whole system: ingestion, chunking, indexing, routing, retrieval, grounding, citation checking |
+| **Embeddings** | Proven | `all-MiniLM-L6-v2` locally; chunk size chosen by indexing five values and scoring each, not by default |
+| **Vector database** | Proven | ChromaDB with metadata filtering (`$and`, `$in`) driving per-company search — the filter *is* the fix for the core problem |
+| **Hybrid retrieval** | Proven | BM25 fused with embeddings via RRF; measured to move evidence from 59% to 97% |
+| **Reranking** | Proven | Cross-encoder over the fused shortlist, with the shortlist size swept and the modest gain reported honestly |
+| **LLM integration** | Proven | Three providers behind one interface, blocking and streaming, with provider failures mapped to typed errors |
+| **Prompt engineering** | Proven | A grounding prompt that forbids outside knowledge and arithmetic, and requires citations — each rule traceable to a failure it fixed |
+| **Evaluation** | Proven | 63 verified cases, retrieval metrics plus answer-level grading, wired into CI as a gate. Ground truth built before the questions |
+| **Testing** | Proven | 94 tests including the failure paths — error mapping, information disclosure, rate limiting, malformed input |
+| **APIs / FastAPI** | Proven | Five endpoints with pydantic schemas, exception handlers, request IDs, startup model loading and threadpool offloading |
+| **Observability** | Proven | Per-query telemetry, per-stage latency, a metrics dashboard and a `/metrics` endpoint reading the same log |
+| **Security** | Partially proven | Secrets hygiene, bounded input, rate limiting, non-root container, log redaction. No authentication, no authorisation, no penetration testing |
+| **Docker** | Partially proven | Multi-stage CPU-only image and a five-service compose stack, built and smoke-tested in CI — but never run on this machine, which has no Docker daemon |
+| **CI/CD** | Partially proven | CI is real: three jobs covering lint, types, tests, evaluation and an image build. There is no CD — nothing deploys anywhere |
+| **Deployment** | Not proven | The project is deployment-*ready* — env-driven config, health endpoint, no secrets in the image — but it is not deployed, and readiness is not the same as having done it |
+| **SQL / relational databases** | Not proven | None is used. ChromaDB is a vector store and the query log is JSONL; claiming SQL here because a database is involved would be dishonest |
+| **Cloud platforms** | Not proven | Nothing runs on one |
+
+The two most valuable entries are the ones that say *not proven*. A portfolio
+that claims everything is a portfolio nobody can check.
 
 ## What I would build next
 
-1. **Answer-level evaluation.** The current suite measures retrieval, which is
-   where most failures live, and citation checking catches fabricated markers —
-   but nothing verifies that a cited excerpt actually supports the claim it is
-   attached to. That needs a judge model scoring faithfulness, and it is the
-   last significant gap in the measurement.
-2. **Several years of filings per company**, so the narrative side can answer
-   what changed rather than only what is true now.
-3. **Balance sheet and cash flow** alongside the income statement, which would
-   let the structured path answer questions about debt, cash and capex.
-4. **Docker + a deployed demo**, so the project can be tried from a link rather
-   than cloned.
+1. **More filings per company**, so the narrative side can answer what changed
+   rather than only what is true now.
+2. **Balance sheet and cash flow** alongside the income statement.
+3. **A deployed demo**, which needs a hosted provider since Ollama cannot run on
+   a free tier.
+4. **Retrieval over tables**, so a figure can be traced to the statement it sits
+   in rather than only to the tagged value.
