@@ -1,18 +1,16 @@
-"""Tests for the retrieval routing rules.
+"""Routing rules: which companies, which section, which strategy.
 
-These need no vector store and no LLM: they check the decisions made *before*
-any search runs. Routing is where this project's real logic lives, and a
-routing mistake is invisible in the output - the answer still reads fluently,
-it is just based on the wrong evidence.
-
-Run with:  python -m tests.test_retrieval_routing
+Routing is where a mistake is invisible. The answer still reads well; it is
+just built on the wrong evidence. None of this needs an index or a model, so it
+runs in milliseconds and can gate every push.
 """
 
 from __future__ import annotations
 
+import pytest
+
 from src import retrieval
 
-# (question, expected tickers, expected comparison?, expected section)
 CASES: list[tuple[str, list[str], bool, str | None]] = [
     # Single company, no comparison.
     ("How does Qualcomm describe its licensing business?", ["QCOM"], False, None),
@@ -54,42 +52,38 @@ FINANCIAL_CASES: list[tuple[str, bool]] = [
 ]
 
 
-def main() -> int:
-    failures = 0
-
-    for question, expected_tickers, expected_comparison, expected_section in CASES:
-        tickers = retrieval.detect_companies(question)
-        comparison = retrieval.is_comparison(question)
-        section = retrieval.detect_section(question)
-
-        problems = []
-        if tickers != expected_tickers:
-            problems.append(f"companies {tickers} != {expected_tickers}")
-        if comparison != expected_comparison:
-            problems.append(f"comparison {comparison} != {expected_comparison}")
-        if section != expected_section:
-            problems.append(f"section {section} != {expected_section}")
-
-        if problems:
-            failures += 1
-            print(f"FAIL  {question}")
-            for problem in problems:
-                print(f"        {problem}")
-        else:
-            print(f"ok    {question}")
-
-    for question, expect_financial in FINANCIAL_CASES:
-        actual = retrieval.wants_financial_data(question)
-        if actual != expect_financial:
-            failures += 1
-            print(f"FAIL  {question}\n        financial routing {actual} != {expect_financial}")
-        else:
-            print(f"ok    {question}")
-
-    total = len(CASES) + len(FINANCIAL_CASES)
-    print(f"\n{total - failures}/{total} passed")
-    return 1 if failures else 0
+FINANCIAL_CASES: list[tuple[str, bool]] = [
+    ("What was NVIDIA's revenue last year?", True),
+    ("Compare revenue and net income across all four companies.", True),
+    ("Which company has the best gross margin?", True),
+    ("How much did AMD spend on R&D?", True),
+    # Narrative questions that happen to contain a financial word. These must
+    # stay on the text path - the risk factors discuss revenue concentration,
+    # and an income statement cannot answer them.
+    ("What risks does NVIDIA cite about revenue concentration?", False),
+    ("Compare how AMD and Intel describe competition in their risk factors.", False),
+    ("How does Qualcomm describe its licensing business?", False),
+]
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+@pytest.mark.parametrize("question,expected_tickers,expected_comparison,expected_section", CASES)
+def test_routing_decisions(
+    question: str,
+    expected_tickers: list[str],
+    expected_comparison: bool,
+    expected_section: str | None,
+) -> None:
+    assert retrieval.detect_companies(question) == expected_tickers
+    assert retrieval.is_comparison(question) is expected_comparison
+    assert retrieval.detect_section(question) == expected_section
+
+
+@pytest.mark.parametrize("question,expect_financial", FINANCIAL_CASES)
+def test_financial_routing(question: str, expect_financial: bool) -> None:
+    """A financial word does not make a question financial.
+
+    "What risks does NVIDIA cite about revenue concentration" contains the word
+    revenue but wants the risk factors, and an income statement cannot answer
+    it.
+    """
+    assert retrieval.wants_financial_data(question) is expect_financial

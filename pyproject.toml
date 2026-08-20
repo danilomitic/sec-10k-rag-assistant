@@ -1,0 +1,53 @@
+[project]
+name = "tenk-research-assistant"
+version = "1.0.0"
+description = "RAG over SEC 10-K filings, with hybrid retrieval, structured financials and measured quality."
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Import mode and rootdir handling so `from src import ...` works without the
+# package being installed, and so `tests.conftest` is importable from tests.
+addopts = "-q --strict-markers"
+markers = [
+    "slow: needs a language model and takes minutes",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+exclude = ["venv", "data", ".git"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle
+    "F",    # pyflakes
+    "I",    # import sorting
+    "UP",   # pyupgrade - keep the code modern for its Python version
+    "B",    # bugbear - the classic footguns
+    "C4",   # comprehensions
+    "SIM",  # simplifications
+    "RUF",  # ruff's own checks
+]
+ignore = [
+    "E501",  # line length is handled by the formatter, not enforced twice
+    "B008",  # FastAPI's Depends() pattern is a deliberate call in a default
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Test files legitimately re-import and shadow for fixtures.
+"tests/*" = ["B011"]
+
+[tool.mypy]
+python_version = "3.12"
+# Deliberately not strict. The value here is catching a wrong attribute or a
+# None that cannot be, not annotating every dict that crosses a boundary; a
+# strict configuration on a project with untyped dependencies produces noise
+# that trains you to ignore the tool.
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+no_implicit_optional = true
+check_untyped_defs = true
+ignore_missing_imports = true
+exclude = ["venv/", "data/"]

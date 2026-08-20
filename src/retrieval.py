@@ -17,8 +17,10 @@ guaranteed representation in the context.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import Any
 
 from . import config, financials, keyword, rerank, telemetry, vectorstore
 
@@ -138,7 +140,7 @@ _COMPARISON_PATTERNS = [
     r"\bdiffer(ence|ences|ent|s)?\b",
     r"\bcontrast\b",
     r"\bboth\b",
-    r"\bcompanies\b",          # any plural reference covers "which of these companies"
+    r"\bcompanies\b",  # any plural reference covers "which of these companies"
     r"\bwhich\b.*\bcompany\b",  # "which company is most exposed..." ranks all of them
     r"\ball (four|of them)\b",
     r"\beach (company|of them|one)\b",
@@ -173,7 +175,7 @@ def _from_metadata(
     )
 
 
-def _to_retrieved(results: dict) -> list[RetrievedChunk]:
+def _to_retrieved(results: Mapping[str, Any]) -> list[RetrievedChunk]:
     """Reshape Chroma's column-oriented response into objects."""
     documents = results.get("documents") or [[]]
     metadatas = results.get("metadatas") or [[]]
@@ -190,7 +192,7 @@ def _to_retrieved(results: dict) -> list[RetrievedChunk]:
             "semantic",
         )
         for text, metadata, distance, chunk_id in zip(
-            documents[0], metadatas[0], distances[0], ids[0]
+            documents[0], metadatas[0], distances[0], ids[0], strict=True
         )
     ]
 
@@ -220,12 +222,13 @@ def _semantic_search(
     collection = vectorstore.require_collection()
 
     results = collection.query(
-        query_embeddings=vectorstore.embed([question]),
+        # As above: the runtime accepts plain float lists.
+        query_embeddings=vectorstore.embed([question]),  # type: ignore[arg-type]
         n_results=min(top_k, max(collection.count(), 1)),
         where=_build_where(tickers, section),
         include=["documents", "metadatas", "distances"],
     )
-    return _to_retrieved(results)
+    return _to_retrieved(results)  # QueryResult is a TypedDict, read here as a mapping
 
 
 def _keyword_search(

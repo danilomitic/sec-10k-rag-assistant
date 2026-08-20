@@ -24,8 +24,8 @@ EXAMPLE_QUESTIONS = [
 # Shown when an answer claims a filing does *not* say something.
 ABSENCE_WARNING = (
     "This answer states that something is **absent** from a filing. The system reads "
-    "a handful of excerpts rather than the whole document, so read it as \"not found "
-    "in what was retrieved\" rather than as proof of absence."
+    'a handful of excerpts rather than the whole document, so read it as "not found '
+    'in what was retrieved" rather than as proof of absence.'
 )
 
 MATCH_LABELS = {
@@ -176,7 +176,7 @@ def handle(question: str, provider: str) -> None:
                 # A known failure mode: show what it means, not a traceback.
                 st.error(exc.user_message)
                 return
-            except Exception as exc:  # noqa: BLE001 - last line of defence
+            except Exception as exc:
                 st.error("Something went wrong while searching. See the logs.")
                 st.caption(f"`{type(exc).__name__}`")
                 return
@@ -202,9 +202,7 @@ def handle(question: str, provider: str) -> None:
             return
         except RAGError as exc:
             st.error(exc.user_message)
-            rag.record_query(
-                prepared, rag.Answer(question=question, answer=""), error=str(exc)
-            )
+            rag.record_query(prepared, rag.Answer(question=question, answer=""), error=str(exc))
             return
         llm_ms = (time.perf_counter() - started) * 1000
 
@@ -241,7 +239,7 @@ def main() -> None:
 
     if not st.session_state.history:
         st.write("**Try one of these:**")
-        for column, example in zip(st.columns(3), EXAMPLE_QUESTIONS):
+        for column, example in zip(st.columns(3), EXAMPLE_QUESTIONS, strict=True):
             if column.button(example, use_container_width=True):
                 st.session_state.pending = example
                 st.rerun()

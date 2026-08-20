@@ -48,9 +48,7 @@ def validate_question(question: str) -> str:
     cleaned = (question or "").strip()
 
     if not cleaned:
-        raise InvalidQuestionError(
-            "empty question", user_message="Please enter a question."
-        )
+        raise InvalidQuestionError("empty question", user_message="Please enter a question.")
 
     if len(cleaned) > config.MAX_QUESTION_CHARS:
         raise InvalidQuestionError(
@@ -103,11 +101,18 @@ def has_sufficient_evidence(chunks: list) -> bool:
     for chunk in chunks:
         if getattr(chunk, "match", "") == "structured data":
             return True
-        if getattr(chunk, "rerank_score", None) is not None:
-            # Cross-encoder scores are logits, not similarities; a positive
-            # score means the pair was judged relevant.
-            if chunk.rerank_score > 0:
+
+        rerank_score = getattr(chunk, "rerank_score", None)
+        if rerank_score is not None:
+            # When a cross-encoder has judged this pair, its verdict is the one
+            # that counts: it read the question and the passage together, while
+            # the embedding similarity compared them only in the abstract. A
+            # chunk the reranker scored negative is not rescued by having
+            # looked superficially similar.
+            if rerank_score > 0:
                 return True
+            continue
+
         if chunk.score >= config.MIN_EVIDENCE_SCORE:
             return True
 

@@ -46,7 +46,7 @@ def rerank(question: str, chunks: list, top_k: int) -> list:
         print(f"Reranker unavailable ({type(exc).__name__}), keeping fused order: {exc}")
         return chunks[:top_k]
 
-    for chunk, score in zip(chunks, scores):
+    for chunk, score in zip(chunks, scores, strict=True):
         chunk.rerank_score = round(float(score), 4)
 
     ordered = sorted(chunks, key=lambda chunk: chunk.rerank_score, reverse=True)

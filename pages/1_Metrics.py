@@ -45,9 +45,7 @@ include_benchmarks = st.checkbox(
 )
 
 records = (
-    all_records
-    if include_benchmarks
-    else [r for r in all_records if r.get("mode") != "benchmark"]
+    all_records if include_benchmarks else [r for r in all_records if r.get("mode") != "benchmark"]
 )
 
 if not records:

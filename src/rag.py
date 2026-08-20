@@ -95,8 +95,7 @@ def build_prompt(question: str, chunks: list[RetrievedChunk]) -> str:
     blocks = []
     for index, chunk in enumerate(chunks, start=1):
         blocks.append(
-            f"[{index}] {chunk.company} - {chunk.section} "
-            f"(FY{chunk.fiscal_year})\n{chunk.text}"
+            f"[{index}] {chunk.company} - {chunk.section} (FY{chunk.fiscal_year})\n{chunk.text}"
         )
 
     excerpts = "\n\n---\n\n".join(blocks)

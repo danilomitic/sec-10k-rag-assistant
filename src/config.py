@@ -19,7 +19,7 @@ load_dotenv()
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
-RAW_DIR = DATA_DIR / "raw"        # downloaded filings, committed to git
+RAW_DIR = DATA_DIR / "raw"  # downloaded filings, committed to git
 CHROMA_DIR = DATA_DIR / "chroma"  # generated vector database, git-ignored
 
 # --------------------------------------------------------------------------
@@ -40,9 +40,9 @@ COMPANIES: dict[str, str] = {
 # accounting notes; these three carry the narrative content that a reader would
 # actually ask questions about.
 TARGET_SECTIONS: list[str] = [
-    "Item 1",   # Business - what the company does
+    "Item 1",  # Business - what the company does
     "Item 1A",  # Risk Factors - what could go wrong
-    "Item 7",   # MD&A - management's discussion of results
+    "Item 7",  # MD&A - management's discussion of results
 ]
 
 # --------------------------------------------------------------------------

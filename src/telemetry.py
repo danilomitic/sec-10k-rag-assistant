@@ -94,7 +94,7 @@ def percentile(values: list[float], fraction: float) -> float:
     if not values:
         return 0.0
     ordered = sorted(values)
-    index = min(int(round(fraction * len(ordered) + 0.5)) - 1, len(ordered) - 1)
+    index = min(round(fraction * len(ordered) + 0.5) - 1, len(ordered) - 1)
     return ordered[max(index, 0)]
 
 

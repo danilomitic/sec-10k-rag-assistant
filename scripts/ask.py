@@ -1,7 +1,7 @@
 """Ask a question from the terminal - useful for testing without the UI.
 
-    python -m scripts.ask "What risks does NVIDIA cite around export controls?"
-    python -m scripts.ask --provider claude "Compare AMD and Intel on competition"
+python -m scripts.ask "What risks does NVIDIA cite around export controls?"
+python -m scripts.ask --provider claude "Compare AMD and Intel on competition"
 """
 
 from __future__ import annotations

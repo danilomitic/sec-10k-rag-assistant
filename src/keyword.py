@@ -33,15 +33,71 @@ _index = None
 # "describe", "what") carries no topic information but does carry BM25 weight.
 QUERY_STOPWORDS = {
     # company names and tickers
-    "nvidia", "nvda", "amd", "advanced", "micro", "devices", "intel", "intc",
-    "qualcomm", "qcom", "company", "companies",
+    "nvidia",
+    "nvda",
+    "amd",
+    "advanced",
+    "micro",
+    "devices",
+    "intel",
+    "intc",
+    "qualcomm",
+    "qcom",
+    "company",
+    "companies",
     # question scaffolding
-    "compare", "comparison", "contrast", "describe", "describes", "description",
-    "what", "which", "how", "why", "who", "does", "do", "did", "say", "says",
-    "cite", "cites", "mention", "mentions", "discuss", "discusses", "flag",
-    "flags", "tell", "give", "these", "their", "them", "its", "the", "a", "an",
-    "of", "in", "on", "to", "for", "and", "or", "is", "are", "as", "about",
-    "with", "from", "any", "each", "both", "that", "this", "it",
+    "compare",
+    "comparison",
+    "contrast",
+    "describe",
+    "describes",
+    "description",
+    "what",
+    "which",
+    "how",
+    "why",
+    "who",
+    "does",
+    "do",
+    "did",
+    "say",
+    "says",
+    "cite",
+    "cites",
+    "mention",
+    "mentions",
+    "discuss",
+    "discusses",
+    "flag",
+    "flags",
+    "tell",
+    "give",
+    "these",
+    "their",
+    "them",
+    "its",
+    "the",
+    "a",
+    "an",
+    "of",
+    "in",
+    "on",
+    "to",
+    "for",
+    "and",
+    "or",
+    "is",
+    "are",
+    "as",
+    "about",
+    "with",
+    "from",
+    "any",
+    "each",
+    "both",
+    "that",
+    "this",
+    "it",
 }
 
 
@@ -86,7 +142,7 @@ class KeywordIndex:
         scores = self.bm25.get_scores(tokenize_query(query))
 
         scored = []
-        for record, score in zip(self.records, scores):
+        for record, score in zip(self.records, scores, strict=True):
             if score <= 0:
                 continue
             if tickers and record["metadata"]["ticker"] not in tickers:
@@ -106,11 +162,16 @@ def get_index() -> KeywordIndex:
         collection = vectorstore.require_collection()
         data = collection.get(include=["documents", "metadatas"])
 
+        # Chroma types these as optional. They are present for a collection
+        # that has documents, but zip(strict=True) would raise on None, so the
+        # empty-list fallbacks keep a malformed store from crashing startup.
+        ids = data["ids"] or []
+        documents = data["documents"] or []
+        metadatas = data["metadatas"] or []
+
         records = [
             {"id": chunk_id, "text": text, "metadata": metadata}
-            for chunk_id, text, metadata in zip(
-                data["ids"], data["documents"], data["metadatas"]
-            )
+            for chunk_id, text, metadata in zip(ids, documents, metadatas, strict=True)
         ]
         _index = KeywordIndex(records)
 

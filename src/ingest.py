@@ -39,7 +39,7 @@ class Filing:
         return path
 
     @classmethod
-    def load(cls, path: Path) -> "Filing":
+    def load(cls, path: Path) -> Filing:
         return cls(**json.loads(path.read_text(encoding="utf-8")))
 
 
@@ -273,9 +273,7 @@ def ingest(tickers: list[str], force: bool = False) -> list[Filing]:
         filing = download_filing(ticker)
         filing.save(config.RAW_DIR)
 
-        summary = ", ".join(
-            f"{name} {len(body):,} chars" for name, body in filing.sections.items()
-        )
+        summary = ", ".join(f"{name} {len(body):,} chars" for name, body in filing.sections.items())
         print(f"  {ticker}: saved {filing.filing_date} - {summary}")
 
         # Surface gaps loudly. A company indexed without its Risk Factors still

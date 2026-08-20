@@ -13,6 +13,7 @@ matters because they end up quoted as sources in the UI.
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass
 
 from . import config
@@ -105,7 +106,7 @@ def _add_overlap(chunks: list[str], overlap: int) -> list[str]:
         return chunks
 
     result = [chunks[0]]
-    for previous, current in zip(chunks, chunks[1:]):
+    for previous, current in itertools.pairwise(chunks):
         result.append(previous[-overlap:].lstrip() + " " + current)
     return result
 

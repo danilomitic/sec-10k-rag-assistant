@@ -70,10 +70,14 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    print(f"Reranker: {'on' if config.USE_RERANKER else 'off'}   "
-          f"Provider: {config.LLM_PROVIDER}   Repeats: {args.repeat}\n")
+    print(
+        f"Reranker: {'on' if config.USE_RERANKER else 'off'}   "
+        f"Provider: {config.LLM_PROVIDER}   Repeats: {args.repeat}\n"
+    )
 
-    header = f"{'route':<18}{'rewrite':>9}{'semantic':>10}{'keyword':>9}{'rerank':>9}{'retrieval':>11}"
+    header = (
+        f"{'route':<18}{'rewrite':>9}{'semantic':>10}{'keyword':>9}{'rerank':>9}{'retrieval':>11}"
+    )
     if args.with_llm:
         header += f"{'llm':>10}{'total':>10}"
     print(header)

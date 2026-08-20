@@ -1,4 +1,4 @@
-﻿"""Build the search index: download filings, chunk them, embed them.
+"""Build the search index: download filings, chunk them, embed them.
 
 Run once before using the app, and again whenever new filings are added:
 
@@ -61,7 +61,7 @@ def main() -> int:
     total = vectorstore.index_chunks(chunks, reset=True)
 
     print(f"\nDone. {total:,} chunks indexed in {config.CHROMA_DIR}")
-    print("Ask a question with:  python -m scripts.ask \"your question\"")
+    print('Ask a question with:  python -m scripts.ask "your question"')
     return 0
 
 

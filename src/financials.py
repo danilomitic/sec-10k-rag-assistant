@@ -36,10 +36,21 @@ METRICS: dict[str, str] = {
 }
 
 FINANCIAL_KEYWORDS = [
-    r"\brevenue[s]?\b", r"\bsales\b", r"\bprofit\b", r"\bincome\b", r"\bearnings\b",
-    r"\bmargin[s]?\b", r"\bgrew\b", r"\bgrowth\b", r"\br&d\b", r"\bresearch spend",
-    r"\bhow much (money|did .* (make|earn|spend))\b", r"\bbottom line\b",
-    r"\btop line\b", r"\bfinancials?\b", r"\bnet loss\b",
+    r"\brevenue[s]?\b",
+    r"\bsales\b",
+    r"\bprofit\b",
+    r"\bincome\b",
+    r"\bearnings\b",
+    r"\bmargin[s]?\b",
+    r"\bgrew\b",
+    r"\bgrowth\b",
+    r"\br&d\b",
+    r"\bresearch spend",
+    r"\bhow much (money|did .* (make|earn|spend))\b",
+    r"\bbottom line\b",
+    r"\btop line\b",
+    r"\bfinancials?\b",
+    r"\bnet loss\b",
 ]
 
 
@@ -49,7 +60,7 @@ class CompanyFinancials:
 
     ticker: str
     company: str
-    period_ends: list[str] = field(default_factory=list)   # e.g. ["2026-01-25", ...]
+    period_ends: list[str] = field(default_factory=list)  # e.g. ["2026-01-25", ...]
     fiscal_years: list[str] = field(default_factory=list)  # e.g. ["FY2026", ...]
     metrics: dict[str, list[float | None]] = field(default_factory=dict)
 
@@ -85,7 +96,11 @@ def fetch(ticker: str) -> CompanyFinancials:
         raise RuntimeError("SEC_IDENTITY is not set; see .env.example.")
     set_identity(config.SEC_IDENTITY)
 
-    frame = Company(ticker).get_financials().income_statement().to_dataframe()
+    statements = Company(ticker).get_financials()
+    if statements is None:
+        raise RuntimeError(f"no XBRL financial statements published for {ticker}")
+
+    frame = statements.income_statement().to_dataframe()
 
     # Rows carrying a dimension are segment or geography breakdowns; the
     # consolidated totals are the ones without.
@@ -114,7 +129,7 @@ def fetch(ticker: str) -> CompanyFinancials:
             if revenue and cost:
                 values = [
                     None if r is None or c is None else r - c
-                    for r, c in zip(revenue, cost)
+                    for r, c in zip(revenue, cost, strict=True)
                 ]
 
         if values is not None:
@@ -129,7 +144,9 @@ def fetch(ticker: str) -> CompanyFinancials:
     )
 
 
-def fetch_all(tickers: list[str] | None = None, force: bool = False) -> dict[str, CompanyFinancials]:
+def fetch_all(
+    tickers: list[str] | None = None, force: bool = False
+) -> dict[str, CompanyFinancials]:
     """Download and cache financials for every configured company."""
     path = config.RAW_DIR / "financials.json"
 
@@ -205,20 +222,22 @@ def as_excerpts(tickers: list[str]) -> list[dict]:
             "Period ended:     " + "  ".join(f"{e:>12}" for e in record.period_ends),
         ]
         for label, values in record.metrics.items():
-            lines.append(
-                f"{label:<18}" + "  ".join(f"{_millions(v):>12}" for v in values)
-            )
+            lines.append(f"{label:<18}" + "  ".join(f"{_millions(v):>12}" for v in values))
 
         # Derived figures are computed here rather than left to the model.
         # Small local models get this arithmetic wrong - one comparison run
         # claimed AMD's $34,639M exceeded Intel's $52,853M - and a wrong number
         # stated confidently is worse than no number. Code computes, the model
         # narrates.
-        for label, numerator in (("Gross", "Gross profit"), ("Operating", "Operating income"), ("Net", "Net income")):
+        for label, numerator in (
+            ("Gross", "Gross profit"),
+            ("Operating", "Operating income"),
+            ("Net", "Net income"),
+        ):
             margins = []
             revenue = record.metrics.get("Revenue") or []
             values = record.metrics.get(numerator) or []
-            for rev, val in zip(revenue, values):
+            for rev, val in zip(revenue, values, strict=True):
                 margins.append("n/a" if not rev or val is None else f"{val / rev * 100:.1f}%")
             if margins:
                 lines.append(f"{label + ' margin':<18}" + "  ".join(f"{m:>12}" for m in margins))
@@ -265,14 +284,14 @@ def ranking_excerpt(tickers: list[str]) -> dict | None:
         )
 
     for label in METRICS.values():
-        pairs = [
-            (r.company, r.latest(label))
-            for r in records
-            if r.latest(label) is not None
-        ]
+        pairs: list[tuple[str, float]] = []
+        for record in records:
+            value = record.latest(label)
+            if value is not None:
+                pairs.append((record.company, value))
         rank_line(f"{label}, most recent fiscal year", pairs, _millions)
 
-    margins = []
+    margins: list[tuple[str, float]] = []
     for record in records:
         revenue = record.latest("Revenue")
         gross = record.latest("Gross profit")
@@ -280,18 +299,17 @@ def ranking_excerpt(tickers: list[str]) -> dict | None:
             margins.append((record.company, gross / revenue * 100))
     rank_line("Gross margin", margins, lambda v: f"{v:.1f}%")
 
-    growth = [
-        (r.company, r.growth("Revenue"))
-        for r in records
-        if r.growth("Revenue") is not None
-    ]
+    growth: list[tuple[str, float]] = []
+    for record in records:
+        change = record.growth("Revenue")
+        if change is not None:
+            growth.append((record.company, change))
     rank_line("Revenue growth year over year", growth, lambda v: f"{v:+.1f}%")
 
     lines.append("")
     lines.append(
-        "Fiscal years differ: " + ", ".join(
-            f"{r.company} {r.fiscal_years[0]} ended {r.period_ends[0]}" for r in records
-        )
+        "Fiscal years differ: "
+        + ", ".join(f"{r.company} {r.fiscal_years[0]} ended {r.period_ends[0]}" for r in records)
     )
 
     return {
@@ -312,7 +330,7 @@ def comparison_table(tickers: list[str], metric: str = "Revenue") -> dict:
         record = data.get(ticker)
         if not record or metric not in record.metrics:
             continue
-        for fiscal_year, value in zip(record.fiscal_years, record.metrics[metric]):
+        for fiscal_year, value in zip(record.fiscal_years, record.metrics[metric], strict=True):
             if value is None:
                 continue
             table.setdefault(fiscal_year, {})[record.company] = value / 1_000_000

@@ -56,7 +56,7 @@ async def lifespan(app: FastAPI):
         try:
             await run_in_threadpool(load)
             logger.info("%s loaded", name)
-        except Exception as exc:  # noqa: BLE001 - startup must not kill the process
+        except Exception as exc:
             logger.warning("could not preload the %s: %s", name, exc)
     yield
 
@@ -108,9 +108,7 @@ async def handle_rag_error(request: Request, exc: RAGError) -> JSONResponse:
     the point of the error taxonomy - a caller should never receive a
     provider's internal message or a filesystem path.
     """
-    logger.warning(
-        "%s: %s [%s]", type(exc).__name__, exc.detail or exc, _request_id(request)
-    )
+    logger.warning("%s: %s [%s]", type(exc).__name__, exc.detail or exc, _request_id(request))
     return JSONResponse(
         status_code=exc.status_code,
         content=schemas.ErrorResponse(
@@ -122,9 +120,7 @@ async def handle_rag_error(request: Request, exc: RAGError) -> JSONResponse:
 
 
 @app.exception_handler(RequestValidationError)
-async def handle_validation_error(
-    request: Request, exc: RequestValidationError
-) -> JSONResponse:
+async def handle_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
     first = exc.errors()[0] if exc.errors() else {}
     field = ".".join(str(part) for part in first.get("loc", ()) if part != "body")
     return JSONResponse(
@@ -217,9 +213,7 @@ async def companies() -> list[schemas.CompanyOut]:
 
 
 @app.post("/search", response_model=schemas.SearchResponse, tags=["retrieval"])
-async def search(
-    payload: schemas.SearchRequest, request: Request
-) -> schemas.SearchResponse:
+async def search(payload: schemas.SearchRequest, request: Request) -> schemas.SearchResponse:
     """Retrieval only - no model is called, so this returns in milliseconds.
 
     Useful on its own: it shows what the model *would* have been given, which
@@ -273,9 +267,7 @@ async def ask(payload: schemas.AskRequest, request: Request) -> schemas.AskRespo
                 system=rag.SYSTEM_PROMPT,
                 provider=payload.provider,
             )
-        answer = rag.finalize(
-            prepared, text, provider=payload.provider, llm_ms=watch.laps["llm"]
-        )
+        answer = rag.finalize(prepared, text, provider=payload.provider, llm_ms=watch.laps["llm"])
         return answer, prepared.timings
 
     answer, timings = await run_in_threadpool(run)

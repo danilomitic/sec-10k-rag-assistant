@@ -11,6 +11,8 @@ nothing and needs no API key. Only the final answer goes through an LLM.
 
 from __future__ import annotations
 
+import contextlib
+
 import chromadb
 from chromadb.config import Settings
 
@@ -80,10 +82,9 @@ def get_collection(reset: bool = False) -> chromadb.Collection:
     client = get_client()
 
     if reset:
-        try:
+        # Nothing to delete on a first run, which is not an error.
+        with contextlib.suppress(Exception):
             client.delete_collection(config.COLLECTION_NAME)
-        except Exception:
-            pass  # nothing to delete on a first run
 
     return client.get_or_create_collection(
         name=config.COLLECTION_NAME,
@@ -102,7 +103,8 @@ def index_chunks(chunks: list[Chunk], reset: bool = True, batch_size: int = 128)
         collection.add(
             ids=[c.id for c in batch],
             documents=[c.text for c in batch],
-            embeddings=embed([c.text for c in batch]),
+            # Chroma accepts a list of float lists at runtime; its stub is narrower.
+            embeddings=embed([c.text for c in batch]),  # type: ignore[arg-type]
             metadatas=[c.metadata() for c in batch],
         )
         print(f"  indexed {min(start + batch_size, len(chunks)):,}/{len(chunks):,}")
@@ -122,7 +124,7 @@ def collection_stats() -> dict[str, int]:
 
     records = collection.get(include=["metadatas"])
     counts: dict[str, int] = {}
-    for metadata in records["metadatas"]:
+    for metadata in records["metadatas"] or []:
         company = str(metadata.get("company", "unknown"))
         counts[company] = counts.get(company, 0) + 1
     return counts

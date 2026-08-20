@@ -92,7 +92,16 @@ def _complete_claude(prompt: str, system: str) -> str:
         system=system,
         messages=[{"role": "user", "content": prompt}],
     )
-    return message.content[0].text.strip()
+    block = message.content[0]
+    text = getattr(block, "text", None)
+    if text is None:
+        # Anthropic responses can carry non-text blocks; only text is expected
+        # here, and anything else means the request did not do what we assumed.
+        raise ProviderError(
+            f"Claude returned a {type(block).__name__} rather than text",
+            user_message="The model returned an unexpected response. Please try again.",
+        )
+    return text.strip()
 
 
 def _complete_openai(prompt: str, system: str) -> str:
@@ -117,7 +126,15 @@ def _complete_openai(prompt: str, system: str) -> str:
             {"role": "user", "content": prompt},
         ],
     )
-    return completion.choices[0].message.content.strip()
+    content = completion.choices[0].message.content
+    if content is None:
+        # A completion with no content is a provider-side refusal or a filtered
+        # response, not a crash worth propagating as an AttributeError.
+        raise ProviderError(
+            "OpenAI returned a completion with no content",
+            user_message="The model returned an empty response. Please try again.",
+        )
+    return content.strip()
 
 
 def _stream_ollama(prompt: str, system: str) -> Iterator[str]:
@@ -229,9 +246,7 @@ def complete(prompt: str, system: str = "", provider: str | None = None) -> str:
     name = (provider or config.LLM_PROVIDER).lower()
 
     if name not in PROVIDERS:
-        raise LLMError(
-            f"Unknown LLM_PROVIDER '{name}'. Choose one of: {', '.join(PROVIDERS)}"
-        )
+        raise LLMError(f"Unknown LLM_PROVIDER '{name}'. Choose one of: {', '.join(PROVIDERS)}")
 
     return PROVIDERS[name](prompt, system)
 
@@ -247,9 +262,7 @@ def stream(prompt: str, system: str = "", provider: str | None = None) -> Iterat
     name = (provider or config.LLM_PROVIDER).lower()
 
     if name not in STREAMERS:
-        raise LLMError(
-            f"Unknown LLM_PROVIDER '{name}'. Choose one of: {', '.join(STREAMERS)}"
-        )
+        raise LLMError(f"Unknown LLM_PROVIDER '{name}'. Choose one of: {', '.join(STREAMERS)}")
 
     return STREAMERS[name](prompt, system)
 

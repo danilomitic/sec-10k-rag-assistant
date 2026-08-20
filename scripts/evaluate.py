@@ -45,7 +45,7 @@ from src import retrieval
 class Case:
     question: str
     expect_companies: list[str]  # verified present in data/raw before writing the question
-    pattern: str                 # the wording that proves the topic is really there
+    pattern: str  # the wording that proves the topic is really there
     expect_section: str | None = None
 
 
@@ -186,8 +186,12 @@ def evaluate(min_evidence: float = 0.0) -> int:
         )
 
     print("-" * 82)
-    print(f"Company coverage : {total_covered}/{total_expected} ({total_covered / total_expected:.0%})")
-    print(f"Evidence found   : {total_with_evidence}/{total_expected} ({total_with_evidence / total_expected:.0%})")
+    print(
+        f"Company coverage : {total_covered}/{total_expected} ({total_covered / total_expected:.0%})"
+    )
+    print(
+        f"Evidence found   : {total_with_evidence}/{total_expected} ({total_with_evidence / total_expected:.0%})"
+    )
     if section_scores:
         mean_section = sum(section_scores) / len(section_scores)
         print(f"Section accuracy : {mean_section:.0%} of retrieved chunks in the expected section")
@@ -199,7 +203,9 @@ def evaluate(min_evidence: float = 0.0) -> int:
         )
 
     if failures:
-        print(f"\n{len(failures)} case(s) where a company was named but its evidence never surfaced:")
+        print(
+            f"\n{len(failures)} case(s) where a company was named but its evidence never surfaced:"
+        )
         for failure in failures:
             print(f"  - {failure}")
 

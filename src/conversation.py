@@ -23,9 +23,22 @@ from . import llm
 
 # Words that point at something outside this sentence.
 REFERENTIAL = [
-    r"\bthat\b", r"\bthis\b", r"\bit\b", r"\bthey\b", r"\bthem\b", r"\bthose\b",
-    r"\bthese\b", r"\bits\b", r"\btheir\b", r"\bthere\b", r"\bthe same\b",
-    r"\bsimilar\b", r"\btoo\b", r"\balso\b", r"\bwhat about\b", r"\bhow about\b",
+    r"\bthat\b",
+    r"\bthis\b",
+    r"\bit\b",
+    r"\bthey\b",
+    r"\bthem\b",
+    r"\bthose\b",
+    r"\bthese\b",
+    r"\bits\b",
+    r"\btheir\b",
+    r"\bthere\b",
+    r"\bthe same\b",
+    r"\bsimilar\b",
+    r"\btoo\b",
+    r"\balso\b",
+    r"\bwhat about\b",
+    r"\bhow about\b",
     r"\band (nvidia|amd|intel|qualcomm)\b",
 ]
 

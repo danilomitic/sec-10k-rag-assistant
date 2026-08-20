@@ -48,9 +48,7 @@ class SearchRequest(BaseModel):
     tickers: list[str] | None = Field(
         None, description="Restrict to these companies. Omit to let routing decide."
     )
-    section: str | None = Field(
-        None, description='Restrict to one section, e.g. "Item 1A".'
-    )
+    section: str | None = Field(None, description='Restrict to one section, e.g. "Item 1A".')
 
 
 class SourceOut(BaseModel):
