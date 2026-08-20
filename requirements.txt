@@ -9,6 +9,13 @@ sentence-transformers==5.7.0  # embeddings (semantic search)
 chromadb==1.5.9               # vector store
 rank-bm25==0.2.2              # keyword search, fused with the above
 
+# Pulled in by sentence-transformers rather than used directly, but pinned all
+# the same: they are the two heaviest dependencies and the ones most likely to
+# resolve to a different version months from now, which is the usual reason a
+# project that works on its author's machine fails on someone else's.
+torch==2.13.0
+transformers==5.15.0
+
 # --- UI ---
 streamlit==1.61.1
 
