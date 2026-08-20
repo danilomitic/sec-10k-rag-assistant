@@ -16,6 +16,10 @@ rank-bm25==0.2.2              # keyword search, fused with the above
 torch==2.13.0
 transformers==5.15.0
 
+# --- API ---
+fastapi==0.141.1
+uvicorn[standard]==0.52.3
+
 # --- UI ---
 streamlit==1.61.1
 
@@ -28,3 +32,10 @@ requests==2.34.2          # used to talk to the local Ollama server
 # The default provider (ollama) requires neither.
 anthropic==0.122.0
 openai==3.2.0
+
+# --- Development and testing ---
+# Installed in CI and locally; not needed to run the service.
+pytest==9.1.1
+httpx==0.28.1            # FastAPI's TestClient transport
+ruff==0.16.3             # linting and formatting
+mypy==2.3.1              # type checking
